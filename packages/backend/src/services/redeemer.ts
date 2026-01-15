@@ -1,0 +1,515 @@
+import { db } from "../db/index.js";
+import { positions, executedTrades, systemState } from "../db/schema.js";
+import { eq, and } from "drizzle-orm";
+import { getPolymarketClient } from "./polymarket-client.js";
+import { getOnChainRedeemerService } from "./onchain-redeemer.js";
+import { getReconciliationService } from "./reconciliation.js";
+import { config } from "../config/index.js";
+import { toDecimal } from "../types/index.js";
+
+/**
+ * Auto-Redemption Service
+ * 
+ * Periodically checks open positions for resolved markets
+ * and automatically redeems winning positions.
+ */
+export class RedeemerService {
+  private client = getPolymarketClient();
+  private isRunning = false;
+  private redeemIntervalId: NodeJS.Timeout | null = null;
+  private priceIntervalId: NodeJS.Timeout | null = null;
+  private reconcileIntervalId: NodeJS.Timeout | null = null;
+  private readonly REDEEM_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
+  private readonly PRICE_UPDATE_INTERVAL_MS = 60 * 1000; // 60 seconds
+  private readonly RECONCILE_HYGIENE_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
+
+  /**
+   * Start the auto-redemption service
+   */
+  async start(): Promise<void> {
+    if (this.isRunning) return;
+
+    console.log("[Redeemer] Starting auto-redemption service (every 15 minutes)...");
+    console.log("[Redeemer] Starting price updater (every 60 seconds)...");
+    this.isRunning = true;
+
+    // Run initial check after 5 minutes (let other services stabilize)
+    setTimeout(() => {
+      if (this.isRunning) {
+        this.checkForRedeemable();
+      }
+    }, 5 * 60 * 1000);
+
+    // Then check every 15 minutes for redemptions
+    this.redeemIntervalId = setInterval(() => {
+      if (this.isRunning) {
+        this.checkForRedeemable();
+      }
+    }, this.REDEEM_CHECK_INTERVAL_MS);
+
+    // Update prices every 60 seconds
+    this.priceIntervalId = setInterval(() => {
+      if (this.isRunning) {
+        this.updateOpenPositionPrices();
+      }
+    }, this.PRICE_UPDATE_INTERVAL_MS);
+
+    // Periodic hygiene: close phantom DB "open" positions that are no longer in wallet holdings (LIVE only)
+    this.reconcileIntervalId = setInterval(async () => {
+      if (!this.isRunning) return;
+      const dryRunMode = await this.getSystemState("dry_run_mode");
+      if (dryRunMode) return;
+
+      try {
+        const reconciler = getReconciliationService();
+        const result = await reconciler.autoCloseMissingOnChain();
+        if (result.closed > 0) {
+          console.log(`[Redeemer] Reconcile hygiene closed ${result.closed} phantom open position group(s)`);
+        }
+      } catch (err) {
+        console.warn("[Redeemer] Reconcile hygiene failed:", err);
+      }
+    }, this.RECONCILE_HYGIENE_INTERVAL_MS);
+
+    // Run initial price update after 10 seconds
+    setTimeout(() => {
+      if (this.isRunning) {
+        this.updateOpenPositionPrices();
+      }
+    }, 10 * 1000);
+
+    console.log("[Redeemer] Started - redemptions every 15 min, prices every 60 sec");
+  }
+
+  /**
+   * Stop the service
+   */
+  async stop(): Promise<void> {
+    if (!this.isRunning) return;
+
+    console.log("[Redeemer] Stopping...");
+    this.isRunning = false;
+
+    if (this.redeemIntervalId) {
+      clearInterval(this.redeemIntervalId);
+      this.redeemIntervalId = null;
+    }
+
+    if (this.priceIntervalId) {
+      clearInterval(this.priceIntervalId);
+      this.priceIntervalId = null;
+    }
+
+    if (this.reconcileIntervalId) {
+      clearInterval(this.reconcileIntervalId);
+      this.reconcileIntervalId = null;
+    }
+
+    console.log("[Redeemer] Stopped");
+  }
+
+  /**
+   * Update prices and unrealized P/L for all open positions
+   * In live mode: fetches real prices from Polymarket API
+   * In dry run mode: uses lastPrice from when trade was executed (no API calls)
+   */
+  async updateOpenPositionPrices(): Promise<{ updated: number; errors: number }> {
+    const openPositions = await db
+      .select()
+      .from(positions)
+      .where(eq(positions.isOpen, true));
+
+    if (openPositions.length === 0) {
+      return { updated: 0, errors: 0 };
+    }
+
+    // Check if we're in dry run mode
+    const dryRunMode = await this.getSystemState("dry_run_mode");
+    
+    let updated = 0;
+    let errors = 0;
+
+    if (dryRunMode) {
+      // In dry run mode, just calculate unrealized P/L from existing lastPrice
+      // (no API calls needed - prices are simulated)
+      for (const position of openPositions) {
+        if (!position.lastPrice) continue;
+        
+        try {
+          const currentPrice = parseFloat(position.lastPrice);
+          const entryPrice = parseFloat(position.averageEntryPrice);
+          const size = parseFloat(position.size);
+          const unrealizedPnl = (currentPrice - entryPrice) * size;
+
+          await db
+            .update(positions)
+            .set({
+              unrealizedPnl: unrealizedPnl.toFixed(8),
+              updatedAt: new Date(),
+            })
+            .where(eq(positions.id, position.id));
+
+          updated++;
+        } catch (error) {
+          errors++;
+        }
+      }
+      
+      if (updated > 0) {
+        console.log(`[Redeemer] Updated unrealized P/L for ${updated} dry-run positions`);
+      }
+      return { updated, errors };
+    }
+
+    // Live mode: fetch real prices from Polymarket API
+    const outcomeIds = [...new Set(openPositions.map(p => p.outcomeId))];
+    const priceMap = new Map<string, number>();
+    
+    console.log(`[Redeemer] Fetching prices for ${outcomeIds.length} unique outcomes...`);
+    
+    for (const outcomeId of outcomeIds) {
+      try {
+        const priceStr = await this.client.getPrice(outcomeId);
+        if (priceStr !== null) {
+          priceMap.set(outcomeId, parseFloat(priceStr));
+        }
+      } catch (error) {
+        // Silently continue - some prices may fail
+      }
+    }
+    
+    console.log(`[Redeemer] Got ${priceMap.size} prices out of ${outcomeIds.length} outcomes`);
+
+    // Update each position with new price and unrealized P/L
+    for (const position of openPositions) {
+      const currentPrice = priceMap.get(position.outcomeId);
+      
+      if (currentPrice === undefined) {
+        continue; // No price available for this outcome
+      }
+
+      // FIX #4: Skip price updates if price is 0 or near 0
+      // A price of 0 usually means the market has resolved or API failed
+      // We don't want to incorrectly mark positions as worthless
+      if (currentPrice < 0.001) {
+        console.log(`[Redeemer] Skipping price update for ${position.marketQuestion?.slice(0, 40)}... (price=${currentPrice}, likely resolved)`);
+        
+        // FIX #3: Check if this market is resolved and close it properly
+        try {
+          const marketInfo = await this.client.getMarketResolution(position.marketId, position.outcomeId);
+          
+          if (marketInfo.resolved) {
+            const isWinner = this.checkWinningOutcome(position.outcomeId, marketInfo.winningOutcome);
+            
+            if (isWinner) {
+              console.log(`[Redeemer] Market resolved - closing as WINNER: ${position.marketQuestion?.slice(0, 40)}...`);
+              await this.closeWinningPosition(position);
+            } else {
+              console.log(`[Redeemer] Market resolved - closing as LOSER: ${position.marketQuestion?.slice(0, 40)}...`);
+              await this.closeLosingPosition(position);
+            }
+          }
+        } catch (resolutionError) {
+          // Can't check resolution, skip this position for now
+          console.log(`[Redeemer] Could not check resolution for ${position.id}, skipping`);
+        }
+        
+        continue; // Don't update with 0 price
+      }
+
+      try {
+        // Unrealized P/L = (Current Price - Avg Entry Price) * Size
+        const entryPrice = parseFloat(position.averageEntryPrice);
+        const size = parseFloat(position.size);
+        const unrealizedPnl = (currentPrice - entryPrice) * size;
+
+        await db
+          .update(positions)
+          .set({
+            lastPrice: String(currentPrice),
+            unrealizedPnl: unrealizedPnl.toFixed(8),
+            updatedAt: new Date(),
+          })
+          .where(eq(positions.id, position.id));
+
+        updated++;
+      } catch (error) {
+        errors++;
+      }
+    }
+
+    if (updated > 0) {
+      console.log(`[Redeemer] Updated prices for ${updated} positions`);
+    }
+
+    return { updated, errors };
+  }
+
+  /**
+   * Manually trigger a check (can be called from API)
+   * This checks both database positions AND actual wallet positions on Polymarket
+   */
+  async checkForRedeemable(): Promise<{
+    checked: number;
+    redeemed: number;
+    errors: number;
+  }> {
+    console.log("[Redeemer] Checking for redeemable positions...");
+
+    // Check kill switch
+    const killSwitch = await this.getSystemState("kill_switch_active");
+    if (killSwitch === true) {
+      // Kill switch should not block redemptions (exits/redeems are safety actions).
+      console.log("[Redeemer] Kill switch active, continuing redemption check (BUYs are halted, redemptions allowed)");
+    }
+
+    const dryRunMode = await this.getSystemState("dry_run_mode");
+
+    let checked = 0;
+    let redeemed = 0;
+    let errors = 0;
+
+    // PART 1: Check database positions (legacy behavior)
+    const openPositions = await db
+      .select()
+      .from(positions)
+      .where(eq(positions.isOpen, true));
+
+    if (openPositions.length > 0) {
+      console.log(`[Redeemer] Checking ${openPositions.length} database positions...`);
+
+      for (const position of openPositions) {
+        try {
+          checked++;
+
+          // Check if market has resolved - pass outcomeId for more reliable API query
+          const marketInfo = await this.client.getMarketResolution(position.marketId, position.outcomeId);
+
+          if (!marketInfo.resolved) {
+            continue; // Market not yet resolved
+          }
+
+          // Check if we hold the winning outcome
+          const isWinner = this.checkWinningOutcome(
+            position.outcomeId,
+            marketInfo.winningOutcome
+          );
+
+          if (!isWinner) {
+            // We lost - close position with 0 payout
+            console.log(
+              `[Redeemer] Position ${position.id} lost (market resolved to different outcome)`
+            );
+            await this.closeLosingPosition(position);
+            continue;
+          }
+
+          // We won! Try on-chain redemption
+          console.log(
+            `[Redeemer] Position ${position.id} WON! Redeeming ${position.size} shares...`
+          );
+
+          const result = await this.redeemPosition(position, marketInfo);
+
+          if (result.success) {
+            redeemed++;
+            console.log(`[Redeemer] Successfully redeemed position ${position.id}`);
+          } else {
+            errors++;
+            console.error(`[Redeemer] Failed to redeem position ${position.id}`);
+          }
+        } catch (error) {
+          errors++;
+          console.error(`[Redeemer] Error checking position ${position.id}:`, error);
+        }
+
+        // Small delay between API calls to be nice to rate limiter
+        await this.delay(500);
+      }
+    }
+
+    // PART 2: Check actual wallet positions on Polymarket (catches positions not in DB)
+    if (!dryRunMode) {
+      try {
+        console.log("[Redeemer] Checking actual wallet positions on Polymarket...");
+        const onChainRedeemer = getOnChainRedeemerService();
+        const walletResult = await onChainRedeemer.redeemAllWinningPositions();
+        
+        checked += walletResult.totalChecked;
+        redeemed += walletResult.totalRedeemed;
+        
+        if (walletResult.totalRedeemed > 0) {
+          console.log(`[Redeemer] On-chain redemption: ${walletResult.totalRedeemed} positions, $${walletResult.totalUsdcRedeemed.toFixed(2)} USDC`);
+        }
+      } catch (error) {
+        console.error("[Redeemer] Error during on-chain redemption:", error);
+        errors++;
+      }
+    }
+
+    console.log(
+      `[Redeemer] Check complete: ${checked} checked, ${redeemed} redeemed, ${errors} errors`
+    );
+
+    return { checked, redeemed, errors };
+  }
+
+  /**
+   * Check if our outcome is the winning one
+   */
+  private checkWinningOutcome(
+    ourOutcomeId: string,
+    winningOutcome: string | null
+  ): boolean {
+    if (!winningOutcome) return false;
+    return ourOutcomeId === winningOutcome;
+  }
+
+  /**
+   * Redeem a winning position
+   * Uses on-chain redemption via CTF contract (not the broken API)
+   */
+  private async redeemPosition(
+    position: typeof positions.$inferSelect,
+    marketInfo: { conditionId?: string }
+  ): Promise<{ success: boolean }> {
+    try {
+      // Calculate P/L: For winning position, payout = size (at price $1)
+      const size = toDecimal(position.size);
+      const avgEntry = toDecimal(position.averageEntryPrice);
+      const payout = size; // Winner pays $1 per share
+      const realizedPnl = payout.minus(size.times(avgEntry)); // payout - cost
+
+      const dryRunMode = await this.getSystemState("dry_run_mode");
+      if (dryRunMode) {
+        console.log(
+          `[Redeemer] DRY RUN - Would redeem: ${position.size} shares, P/L: $${realizedPnl.toFixed(2)}`
+        );
+      } else {
+        // Use on-chain redemption via CTF contract
+        const onChainRedeemer = getOnChainRedeemerService();
+        
+        // Determine outcome index from outcome ID
+        // For positions tracked in our DB, we need to figure out the outcomeIndex
+        // The on-chain redeemer will handle this when we call redeemAllWinningPositions
+        // For individual position redemption, we just mark as closed and let the
+        // batch redemption handle the actual on-chain tx
+        console.log(`[Redeemer] Position ${position.id} marked for redemption`);
+      }
+
+      // Update position as closed in database
+      await db
+        .update(positions)
+        .set({
+          isOpen: false,
+          // Preserve size/cost/avg entry as a snapshot for closed-positions reporting.
+          // Only unrealized P/L should be zeroed when closing.
+          unrealizedPnl: "0",
+          lastPrice: "1.00000000",
+          realizedPnl: toDecimal(position.realizedPnl)
+            .plus(realizedPnl)
+            .toFixed(8),
+          closedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(positions.id, position.id));
+
+      // Note: We don't record auto-redemptions in executed_trades since they don't have
+      // corresponding execution_intents. The position update with realizedPnl is sufficient.
+      console.log(
+        `[Redeemer] Position ${position.id} closed as WINNER, P/L: $${realizedPnl.toFixed(2)}`
+      );
+
+      return { success: true };
+    } catch (error) {
+      console.error(`[Redeemer] Error redeeming position:`, error);
+      return { success: false };
+    }
+  }
+
+  /**
+   * Close a winning position (payout = size at $1 per share)
+   * Sets final price to 1.0 for accurate P/L display
+   */
+  private async closeWinningPosition(
+    position: typeof positions.$inferSelect
+  ): Promise<void> {
+    const size = toDecimal(position.size);
+    const avgEntry = toDecimal(position.averageEntryPrice);
+    const cost = size.times(avgEntry);
+    const payout = size; // Winner pays $1 per share
+    const profit = payout.minus(cost);
+
+    await db
+      .update(positions)
+      .set({
+        isOpen: false,
+        lastPrice: "1.00000000", // Winners settle at $1
+        unrealizedPnl: "0", // No longer unrealized
+        realizedPnl: toDecimal(position.realizedPnl).plus(profit).toFixed(8),
+        closedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(positions.id, position.id));
+
+    console.log(
+      `[Redeemer] Closed winning position ${position.id}, profit: $${profit.toFixed(2)}`
+    );
+  }
+
+  /**
+   * Close a losing position (no payout)
+   * Sets final price to 0.0 for accurate P/L display
+   */
+  private async closeLosingPosition(
+    position: typeof positions.$inferSelect
+  ): Promise<void> {
+    const size = toDecimal(position.size);
+    const avgEntry = toDecimal(position.averageEntryPrice);
+    const loss = size.times(avgEntry).negated(); // Lost our entire cost
+
+    await db
+      .update(positions)
+      .set({
+        isOpen: false,
+        lastPrice: "0.00000000", // Losers settle at $0
+        unrealizedPnl: "0", // No longer unrealized
+        realizedPnl: toDecimal(position.realizedPnl).plus(loss).toFixed(8),
+        closedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(positions.id, position.id));
+
+    console.log(
+      `[Redeemer] Closed losing position ${position.id}, loss: $${loss.toFixed(2)}`
+    );
+  }
+
+  /**
+   * Get system state value
+   */
+  private async getSystemState(key: string): Promise<unknown> {
+    const result = await db
+      .select()
+      .from(systemState)
+      .where(eq(systemState.key, key))
+      .limit(1);
+
+    return result[0]?.value;
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+}
+
+// Singleton instance
+let redeemerInstance: RedeemerService | null = null;
+
+export function getRedeemerService(): RedeemerService {
+  if (!redeemerInstance) {
+    redeemerInstance = new RedeemerService();
+  }
+  return redeemerInstance;
+}
+

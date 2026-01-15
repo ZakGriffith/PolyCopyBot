@@ -1,0 +1,1370 @@
+import { Worker, Job, Queue } from "bullmq";
+import { db } from "../db/index.js";
+import {
+  executionIntents,
+  executedTrades,
+  skippedTrades,
+  positions,
+  watchedAddresses,
+  systemState,
+  systemErrors,
+  observedTrades,
+} from "../db/schema.js";
+import { eq, and, sql, inArray } from "drizzle-orm";
+import { getPolymarketClient } from "./polymarket-client.js";
+import { config } from "../config/index.js";
+import { getSystemService } from "./system.js";
+import {
+  ExecuteTradeJob,
+  TradeSide,
+  SkipReason,
+  calculatePriceDeviation,
+  toDecimal,
+} from "../types/index.js";
+import Decimal from "decimal.js";
+
+/**
+ * Execution Engine
+ *
+ * Receives trade signals from the watcher and executes them.
+ * Implements all safety controls and validation.
+ *
+ * ONLY this component is allowed to place trades.
+ */
+export class ExecutorService {
+  private client = getPolymarketClient();
+  private system = getSystemService();
+  private worker: Worker | null = null;
+  private queue: Queue | null = null;
+  private isRunning = false;
+  private tradesThisMinute = 0;
+  private lastMinuteReset = Date.now();
+  private staleOrderCheckInterval: NodeJS.Timeout | null = null;
+  private staleBuyCullerInterval: NodeJS.Timeout | null = null;
+  private recoveryInterval: NodeJS.Timeout | null = null;
+  
+  // Stale order timeout - cancel LIVE orders older than this (2 minutes default)
+  private readonly STALE_ORDER_TIMEOUT_MS = 2 * 60 * 1000;
+
+  /**
+   * Start the executor service
+   */
+  async start(): Promise<void> {
+    if (this.isRunning) {
+      console.log("[Executor] Already running");
+      return;
+    }
+
+    console.log("[Executor] Starting executor service...");
+    this.isRunning = true;
+
+    // Initialize the queue for re-queuing pending jobs
+    this.queue = new Queue("execution", {
+      connection: { url: config.redis.url },
+    });
+
+    this.worker = new Worker(
+      "execution",
+      async (job: Job<ExecuteTradeJob>) => {
+        return this.processJob(job);
+      },
+      {
+        connection: {
+          url: config.redis.url,
+        },
+        concurrency: config.safety.executorConcurrency ?? 1,
+        limiter: {
+          max: config.safety.maxTradesPerMinute,
+          duration: 60000,
+        },
+      }
+    );
+
+    this.worker.on("completed", (job) => {
+      console.log(`[Executor] Job ${job.id} completed`);
+    });
+
+    this.worker.on("failed", (job, error) => {
+      console.error(`[Executor] Job ${job?.id} failed:`, error);
+    });
+
+    console.log("[Executor] Started");
+
+    // Recover any pending execution intents that were lost during restart
+    await this.recoverPendingIntents();
+    
+    // Start stale order cleanup (check every 30 seconds)
+    this.staleOrderCheckInterval = setInterval(() => {
+      this.cancelStaleOrders().catch(err => 
+        console.error("[Executor] Error in stale order cleanup:", err)
+      );
+    }, 30 * 1000);
+
+    // Periodic recovery so a transient crash or queue hiccup doesn't leave us with multi-minute backlog.
+    // This is intentionally conservative (once per minute) to avoid thrashing.
+    this.recoveryInterval = setInterval(() => {
+      this.recoverPendingIntents().catch(err =>
+        console.error("[Executor] Error in periodic intent recovery:", err)
+      );
+    }, 60 * 1000);
+
+    // Cull stale BUY intents that are sitting in the queue (check every 15 seconds).
+    // This prevents the executor from being clogged by BUYs that are guaranteed to be skipped as TRADE_TOO_OLD.
+    this.staleBuyCullerInterval = setInterval(() => {
+      this.cullStaleBuyIntents().catch(err =>
+        console.error("[Executor] Error culling stale BUY intents:", err)
+      );
+    }, 15 * 1000);
+    
+    // Run initial check after 10 seconds
+    setTimeout(() => this.cancelStaleOrders().catch(() => {}), 10 * 1000);
+    setTimeout(() => this.recoverPendingIntents().catch(() => {}), 10 * 1000);
+    setTimeout(() => this.cullStaleBuyIntents().catch(() => {}), 10 * 1000);
+  }
+
+  /**
+   * Recover pending execution intents that were not processed
+   * This handles the case where the server crashed and jobs were lost from Redis
+   */
+  private async recoverPendingIntents(): Promise<number> {
+    try {
+      // We should NEVER re-queue stale BUY intents on restart.
+      // If the BUY signal is older than buyMaxAgeSeconds, mark it skipped immediately so it
+      // doesn't clog the queue and cause a TRADE_TOO_OLD storm.
+      const settingsForAge = await this.system.getSettings();
+      const MAX_TRADE_AGE_MS = (settingsForAge.buyMaxAgeSeconds || 60) * 1000;
+      const maxAgeSec = Math.max(1, Math.floor(MAX_TRADE_AGE_MS / 1000));
+
+      // Find intents that need recovery (to avoid "stuck pending/queued/executing" after crashes/restarts).
+      // - pending/queued older than 30 seconds: likely never made it to a worker
+      // - executing older than 2 minutes: likely crashed mid-flight
+      const pendingIntents = await db
+        .select()
+        .from(executionIntents)
+        .where(
+          and(
+            inArray(executionIntents.status, ["pending", "queued"]),
+            sql`${executionIntents.createdAt} < NOW() - INTERVAL '30 seconds'`
+          )
+        );
+
+      const stuckExecutingIntents = await db
+        .select()
+        .from(executionIntents)
+        .where(
+          and(
+            eq(executionIntents.status, "executing"),
+            sql`${executionIntents.updatedAt} < NOW() - INTERVAL '2 minutes'`
+          )
+        );
+
+      // Special case: executing BUYs that are already stale by creation time.
+      // These can happen if a process claimed them and died quickly; they might not meet the "updatedAt < 2 min" rule yet.
+      // We skip them instead of re-queuing so the queue doesn't get clogged with doomed BUYs.
+      const staleExecutingBuys = await db
+        .select()
+        .from(executionIntents)
+        .where(
+          and(
+            eq(executionIntents.status, "executing"),
+            eq(executionIntents.side, "BUY"),
+            sql`${executionIntents.createdAt} < NOW() - (${maxAgeSec} * INTERVAL '1 second')`,
+            sql`(${executionIntents.idempotencyKey} IS NULL OR ${executionIntents.idempotencyKey} NOT LIKE 'liquidate:%')`
+          )
+        );
+
+      const intentsToRecover = [...pendingIntents, ...stuckExecutingIntents, ...staleExecutingBuys];
+
+      if (intentsToRecover.length === 0) {
+        console.log("[Executor] No intents to recover");
+        return 0;
+      }
+
+      console.log(
+        `[Executor] Recovering ${intentsToRecover.length} intents... ` +
+          `(pending/queued: ${pendingIntents.length}, stuck executing: ${stuckExecutingIntents.length}, stale executing BUY: ${staleExecutingBuys.length})`
+      );
+
+      for (const intent of intentsToRecover) {
+        // Check if job already exists in queue AND is in a processable state
+        const existingJob = await this.queue?.getJob(intent.id);
+        if (existingJob) {
+          const state = await existingJob.getState();
+          // Only skip if job is actually waiting or active
+          if (
+            state === "waiting" ||
+            state === "active" ||
+            state === "delayed" ||
+            state === "prioritized" ||
+            state === "paused"
+          ) {
+            console.log(`[Executor] Job ${intent.id} already in queue (${state}), skipping`);
+            continue;
+          }
+          // Job exists but in terminal state (completed/failed) - remove it and re-queue
+          console.log(`[Executor] Job ${intent.id} in terminal state (${state}), removing and re-queuing`);
+          await existingJob.remove();
+        }
+
+        // If this is an executing BUY that is already stale, skip it immediately.
+        // (Do this BEFORE resetting status to pending/queued.)
+        const isLiquidation = intent.idempotencyKey?.startsWith("liquidate:") === true;
+        if (intent.status === "executing" && intent.side === "BUY" && !isLiquidation) {
+          // Use the intent.createdAt (DB time) as the canonical age reference for recovery decisions.
+          // It matches observed_trade.createdAt timing and avoids app/DB timezone issues.
+          const ageMs = Date.now() - new Date(intent.createdAt).getTime();
+          if (ageMs > MAX_TRADE_AGE_MS) {
+            await this.skipTrade(
+              {
+                executionIntentId: intent.id,
+                observedTradeId: intent.observedTradeId,
+                watchedAddressId: intent.watchedAddressId,
+                marketId: intent.marketId,
+                outcomeId: intent.outcomeId,
+                side: "BUY",
+                sourcePrice: intent.sourcePrice,
+                scaledSize: intent.scaledSize,
+              },
+              "TRADE_TOO_OLD",
+              {
+                recovered: true,
+                executingButStale: true,
+                intentAgeMs: ageMs,
+                intentAgeSec: (ageMs / 1000).toFixed(1),
+                maxAgeSec: MAX_TRADE_AGE_MS / 1000,
+              }
+            );
+            console.log(
+              `[Executor] Skipped stale executing BUY intent ${intent.id} during recovery (${(ageMs / 1000).toFixed(1)}s old)`
+            );
+            continue;
+          }
+        }
+
+        // If this is a BUY intent, and its observed trade is already too old, skip it here instead of re-queuing.
+        // (SELL/REDEEM are exempt from the age rule by design. Liquidations should also be exempt.)
+        if (intent.side === "BUY" && !isLiquidation && intent.observedTradeId) {
+          const observed = await db
+            .select({ createdAt: observedTrades.createdAt })
+            .from(observedTrades)
+            .where(eq(observedTrades.id, intent.observedTradeId))
+            .limit(1);
+
+          const createdAt = observed[0]?.createdAt;
+          if (createdAt) {
+            const tradeAgeMs = Date.now() - new Date(createdAt).getTime();
+            if (tradeAgeMs > MAX_TRADE_AGE_MS) {
+              await this.skipTrade(
+                {
+                  executionIntentId: intent.id,
+                  observedTradeId: intent.observedTradeId,
+                  watchedAddressId: intent.watchedAddressId,
+                  marketId: intent.marketId,
+                  outcomeId: intent.outcomeId,
+                  side: "BUY",
+                  sourcePrice: intent.sourcePrice,
+                  scaledSize: intent.scaledSize,
+                },
+                "TRADE_TOO_OLD",
+                {
+                  recovered: true,
+                  tradeAgeMs,
+                  tradeAgeSec: (tradeAgeMs / 1000).toFixed(1),
+                  maxAgeSec: MAX_TRADE_AGE_MS / 1000,
+                }
+              );
+              console.log(
+                `[Executor] Skipped stale BUY intent ${intent.id} during recovery (${(tradeAgeMs / 1000).toFixed(1)}s old)`
+              );
+              continue;
+            }
+          }
+        }
+
+        // Reset status before re-queueing
+        await db
+          .update(executionIntents)
+          .set({ status: "pending", updatedAt: new Date() })
+          .where(eq(executionIntents.id, intent.id));
+
+        // Re-queue the intent
+        const isSellOrRedeem = intent.side === "SELL" || intent.side === "REDEEM";
+        const priority = isSellOrRedeem ? 1 : 10;
+        // NOTE: we re-compute isLiquidation above for BUY skip logic; reuse it here.
+
+        await this.queue?.add(
+          "execute-trade",
+          {
+            executionIntentId: intent.id,
+            observedTradeId: intent.observedTradeId,
+            watchedAddressId: intent.watchedAddressId,
+            marketId: intent.marketId,
+            outcomeId: intent.outcomeId,
+            side: intent.side as TradeSide,
+            sourcePrice: intent.sourcePrice,
+            scaledSize: intent.scaledSize,
+            bypassKillSwitch: isLiquidation ? true : undefined,
+          },
+          {
+            jobId: intent.id,
+            priority,
+            attempts: isSellOrRedeem ? 10 : 3,
+            backoff: isSellOrRedeem
+              ? { type: "fixed", delay: 2000 }
+              : { type: "exponential", delay: 1000 },
+          }
+        );
+
+        // Mark as queued after enqueue
+        await db
+          .update(executionIntents)
+          .set({ status: "queued", updatedAt: new Date() })
+          .where(eq(executionIntents.id, intent.id));
+
+        console.log(`[Executor] Re-queued intent ${intent.id} (${intent.side})`);
+      }
+
+      console.log(`[Executor] Recovery complete - ${intentsToRecover.length} intents re-queued`);
+      return intentsToRecover.length;
+    } catch (error) {
+      console.error("[Executor] Error recovering pending intents:", error);
+      return 0;
+    }
+  }
+
+  /**
+   * Public recovery trigger (used by API routes/admin actions).
+   */
+  async recoverNow(): Promise<{ requeued: number }> {
+    const requeued = await this.recoverPendingIntents();
+    return { requeued };
+  }
+
+  /**
+   * Stop the executor service
+   */
+  async stop(): Promise<void> {
+    if (!this.isRunning) return;
+
+    console.log("[Executor] Stopping executor service...");
+    this.isRunning = false;
+
+    if (this.staleOrderCheckInterval) {
+      clearInterval(this.staleOrderCheckInterval);
+      this.staleOrderCheckInterval = null;
+    }
+
+    if (this.staleBuyCullerInterval) {
+      clearInterval(this.staleBuyCullerInterval);
+      this.staleBuyCullerInterval = null;
+    }
+
+    if (this.recoveryInterval) {
+      clearInterval(this.recoveryInterval);
+      this.recoveryInterval = null;
+    }
+
+    if (this.worker) {
+      await this.worker.close();
+      this.worker = null;
+    }
+
+    if (this.queue) {
+      await this.queue.close();
+      this.queue = null;
+    }
+
+    console.log("[Executor] Stopped");
+  }
+
+  /**
+   * Remove stale BUY intents from the BullMQ queue and mark them skipped.
+   * Only applies to BUY (SELL/REDEEM are exempt by design).
+   */
+  private async cullStaleBuyIntents(): Promise<{ culled: number }> {
+    // If the executor isn't running or queue isn't ready, skip.
+    if (!this.isRunning || !this.queue) return { culled: 0 };
+
+    const settings = await this.system.getSettings();
+    const MAX_TRADE_AGE_MS = (settings.buyMaxAgeSeconds || 60) * 1000;
+    const maxAgeSec = Math.max(1, Math.floor(MAX_TRADE_AGE_MS / 1000));
+
+    // Find BUY intents that are pending/queued and older than the max age.
+    // Use execution_intents.created_at as the age reference (it is created at the same time as observed_trades).
+    const stale = await db
+      .select()
+      .from(executionIntents)
+      .where(
+        and(
+          eq(executionIntents.side, "BUY"),
+          inArray(executionIntents.status, ["pending", "queued"]),
+          // Use DB clock to avoid app/DB timezone/clock skew issues
+          sql`${executionIntents.createdAt} < NOW() - (${maxAgeSec} * INTERVAL '1 second')`,
+          sql`(${executionIntents.idempotencyKey} IS NULL OR ${executionIntents.idempotencyKey} NOT LIKE 'liquidate:%')`
+        )
+      )
+      .limit(200); // small batch to avoid long locks
+
+    if (stale.length === 0) return { culled: 0 };
+
+    let culled = 0;
+    for (const intent of stale) {
+      try {
+        // Remove any queued job if present
+        const job = await this.queue.getJob(intent.id);
+        if (job) {
+          await job.remove();
+        }
+
+        const ageMs = Date.now() - new Date(intent.createdAt).getTime();
+        await this.skipTrade(
+          {
+            executionIntentId: intent.id,
+            observedTradeId: intent.observedTradeId,
+            watchedAddressId: intent.watchedAddressId,
+            marketId: intent.marketId,
+            outcomeId: intent.outcomeId,
+            side: "BUY",
+            sourcePrice: intent.sourcePrice,
+            scaledSize: intent.scaledSize,
+          },
+          "TRADE_TOO_OLD",
+          {
+            culledFromQueue: true,
+            intentStatus: intent.status,
+            intentAgeMs: ageMs,
+            intentAgeSec: (ageMs / 1000).toFixed(1),
+            maxAgeSec: MAX_TRADE_AGE_MS / 1000,
+          }
+        );
+        culled++;
+      } catch (e) {
+        console.warn(`[Executor] Failed to cull stale BUY intent ${intent.id}:`, e);
+      }
+    }
+
+    if (culled > 0) {
+      console.log(`[Executor] Culled ${culled} stale BUY intents from queue`);
+    }
+
+    return { culled };
+  }
+
+  /**
+   * Process an execution job
+   */
+  private async processJob(job: Job<ExecuteTradeJob>): Promise<void> {
+    const data = job.data;
+    const startTime = Date.now();
+
+    console.log(
+      `[Executor] Processing job ${job.id}: ${data.side} ${data.scaledSize} on market ${data.marketId}`
+    );
+
+    try {
+      // Idempotency guard: if we've already recorded an execution for this intent,
+      // treat the job as already completed (do NOT mark as skipped).
+      if (data.executionIntentId) {
+        const existingExecution = await db
+          .select({ id: executedTrades.id })
+          .from(executedTrades)
+          .where(eq(executedTrades.executionIntentId, data.executionIntentId))
+          .limit(1);
+
+        if (existingExecution.length > 0) {
+          console.log(
+            `[Executor] Intent ${data.executionIntentId} already has an executed trade, marking completed (idempotent)`
+          );
+          await this.updateIntentStatus(data.executionIntentId, "completed");
+          return;
+        }
+
+        // If the intent is already terminal, no-op.
+        const intentRow = await db
+          .select({ status: executionIntents.status })
+          .from(executionIntents)
+          .where(eq(executionIntents.id, data.executionIntentId))
+          .limit(1);
+
+        const status = intentRow[0]?.status;
+        if (status === "completed" || status === "skipped" || status === "cancelled") {
+          console.log(
+            `[Executor] Intent ${data.executionIntentId} already terminal (${status}), skipping job`
+          );
+          return;
+        }
+      }
+
+      // Atomically claim the intent for execution (prevents double-execution across multiple workers/instances).
+      if (data.executionIntentId) {
+        const claimed = await db
+          .update(executionIntents)
+          .set({ status: "executing", updatedAt: new Date() })
+          .where(
+            and(
+              eq(executionIntents.id, data.executionIntentId),
+              inArray(executionIntents.status, ["pending", "queued"])
+            )
+          )
+          .returning({ id: executionIntents.id });
+
+        if (claimed.length === 0) {
+          const current = await db
+            .select({ status: executionIntents.status })
+            .from(executionIntents)
+            .where(eq(executionIntents.id, data.executionIntentId))
+            .limit(1);
+
+          const status = current[0]?.status;
+          console.log(
+            `[Executor] Intent ${data.executionIntentId} not claimable (status=${status}), skipping job`
+          );
+          return;
+        }
+      }
+
+      // Run all validations
+      const validation = await this.validateExecution(data);
+
+      if (!validation.valid) {
+        // For rate limit exceeded: Re-queue instead of skipping
+        // SELL/REDEEM have priority 1, BUY has priority 10 - so SELL/REDEEM always go first
+        if (validation.reason === "RATE_LIMIT_EXCEEDED") {
+          const isSellOrRedeem = data.side === "SELL" || data.side === "REDEEM";
+          console.log(
+            `[Executor] Rate limit hit for ${data.side} trade - will retry (${isSellOrRedeem ? "high priority" : "queued behind SELL/REDEEM"})`
+          );
+          // Reset intent status to pending so recovery can pick it up if needed
+          await db
+            .update(executionIntents)
+            .set({ status: "pending", updatedAt: new Date() })
+            .where(eq(executionIntents.id, data.executionIntentId));
+          throw new Error("RATE_LIMIT_RETRY"); // BullMQ will retry
+        }
+
+        await this.skipTrade(data, validation.reason!, validation.details);
+        return;
+      }
+
+      // Execute the trade
+      await this.executeTrade(data, startTime);
+    } catch (error) {
+      // Special case: we deliberately throw to trigger BullMQ retry, and we do NOT want to mark the intent failed.
+      if (error instanceof Error && error.message === "RATE_LIMIT_RETRY") {
+        console.warn(`[Executor] Rate limit retry for job ${job.id}`);
+        throw error;
+      }
+
+      // If the trade fails due to insufficient funds, treat as a clean skip (do not retry forever).
+      // This can still happen if balance changes between validation and execution.
+      const msg = error instanceof Error ? error.message : String(error);
+      if (data.side === "BUY" && /insufficient|balance|not enough/i.test(msg)) {
+        console.warn(`[Executor] Insufficient balance error for job ${job.id} - skipping instead of failing: ${msg}`);
+        await this.skipTrade(data, "INSUFFICIENT_BALANCE", { message: msg, source: "executor" });
+        return;
+      }
+
+      console.error(`[Executor] Error processing job ${job.id}:`, error);
+
+      // Log system error
+      await this.logSystemError({
+        component: "executor",
+        severity: "error",
+        errorCode: "JOB_PROCESSING_FAILED",
+        message: error instanceof Error ? error.message : "Unknown error",
+        stackTrace: error instanceof Error ? error.stack : undefined,
+        context: data,
+      });
+
+      // Update intent status
+      await db
+        .update(executionIntents)
+        .set({
+          status: "failed",
+          lastError: error instanceof Error ? error.message : "Unknown error",
+          retryCount: sql`${executionIntents.retryCount} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(eq(executionIntents.id, data.executionIntentId));
+
+      throw error; // Re-throw for BullMQ retry handling
+    }
+  }
+
+  /**
+   * Validate execution against all safety rules
+   */
+  private async validateExecution(
+    data: ExecuteTradeJob
+  ): Promise<{ valid: boolean; reason?: SkipReason; details?: Record<string, unknown> }> {
+    // Load the intent for special-case handling (e.g., liquidation bypass)
+    const intent = data.executionIntentId
+      ? (
+          await db
+            .select({
+              id: executionIntents.id,
+              idempotencyKey: executionIntents.idempotencyKey,
+              observedTradeId: executionIntents.observedTradeId,
+              status: executionIntents.status,
+            })
+            .from(executionIntents)
+            .where(eq(executionIntents.id, data.executionIntentId))
+            .limit(1)
+        )[0]
+      : undefined;
+
+    const isLiquidation =
+      !!intent?.idempotencyKey && intent.idempotencyKey.startsWith("liquidate:");
+
+    // 0. RULE: Block any markets with "Biden" in the name (stale/problematic data)
+    const observedTrade = await db
+      .select()
+      .from(observedTrades)
+      .where(eq(observedTrades.id, data.observedTradeId))
+      .limit(1);
+    
+    if (observedTrade[0]?.marketQuestion?.toLowerCase().includes("biden")) {
+      console.log(`[Executor] Blocking trade - banned market: "${observedTrade[0].marketQuestion}"`);
+      return { valid: false, reason: "MARKET_BLOCKED" };
+    }
+
+    // 0.5 RULE: Skip BUY trades older than N seconds (SELL/REDEEM always execute)
+    // N is a runtime knob (system_state.buy_max_age_seconds) so you can tune on the fly.
+    const settingsForAge = await this.system.getSettings();
+    const MAX_TRADE_AGE_MS = (settingsForAge.buyMaxAgeSeconds || 60) * 1000;
+    // NOTE: observed_trades table does not have observedAt; use createdAt (when our watcher saw it).
+    if (data.side === "BUY" && observedTrade[0]?.createdAt) {
+      const tradeAge = Date.now() - new Date(observedTrade[0].createdAt).getTime();
+      if (tradeAge > MAX_TRADE_AGE_MS) {
+        console.log(`[Executor] Skipping stale BUY trade - ${(tradeAge / 1000).toFixed(1)}s old (max: ${(MAX_TRADE_AGE_MS / 1000).toFixed(0)}s)`);
+        return { 
+          valid: false, 
+          reason: "TRADE_TOO_OLD",
+          details: {
+            tradeAgeMs: tradeAge,
+            tradeAgeSec: (tradeAge / 1000).toFixed(1),
+            maxAgeSec: MAX_TRADE_AGE_MS / 1000,
+          }
+        };
+      }
+    }
+
+    // 1. Check global kill switch
+    // NOTE: manual/emergency jobs (e.g. Liquidate All) may bypass the kill switch.
+    const killSwitch = await this.getSystemState("kill_switch_active");
+    // Kill switch blocks BUYs only. SELL/REDEEM should still execute so we can exit/redeem safely.
+    if (killSwitch === true && data.side === "BUY" && !data.bypassKillSwitch && !isLiquidation) {
+      return { valid: false, reason: "KILL_SWITCH_ACTIVE" };
+    }
+
+    // 2. Check if address is still active and execution enabled
+    const address = await db
+      .select()
+      .from(watchedAddresses)
+      .where(eq(watchedAddresses.id, data.watchedAddressId))
+      .limit(1);
+
+    if (!address[0]) {
+      return { valid: false, reason: "ADDRESS_DISABLED" };
+    }
+
+    if (!address[0].isActive || address[0].removedAt) {
+      return { valid: false, reason: "ADDRESS_DISABLED" };
+    }
+
+    if (!address[0].executionEnabled) {
+      // Allow emergency/manual liquidation SELLs to run even if the address is "paused".
+      // This is important for the special "execution wallet" watched-address row we create
+      // purely for attribution of manual ops (we keep it paused so the watcher won't poll it).
+      const isEmergencySellOrRedeem =
+        (data.side === "SELL" || data.side === "REDEEM") && (data.bypassKillSwitch || isLiquidation);
+      if (!isEmergencySellOrRedeem) {
+        return { valid: false, reason: "EXECUTION_DISABLED" };
+      }
+    }
+
+    // 3. Check rate limits (trades per minute)
+    if (!this.checkTradeRateLimit()) {
+      return { valid: false, reason: "RATE_LIMIT_EXCEEDED" };
+    }
+
+    // 4. Check max open positions (BUY only)
+    // SELL/REDEEM reduce exposure, and liquidation should never be blocked here.
+    if (data.side === "BUY") {
+      const openPositionsCount = await this.getOpenPositionsCount();
+      // Use DB-backed runtime setting so dashboard updates apply immediately.
+      // Fall back to env-config only if the setting is missing.
+      const settings = await this.system.getSettings();
+      const maxOpenPositions = Number(settings.maxOpenPositions || config.safety.maxOpenPositions);
+
+      if (openPositionsCount >= maxOpenPositions) {
+        return {
+          valid: false,
+          reason: "MAX_POSITIONS_REACHED",
+          details: { currentPositions: openPositionsCount, max: maxOpenPositions },
+        };
+      }
+    }
+
+    // 5. Check max exposure per market (for BUY only)
+    if (data.side === "BUY") {
+      const currentExposure = await this.getMarketExposure(data.marketId);
+      // Exposure is measured in USD cost basis (sum of open positions.totalCost).
+      // So the incremental exposure for a BUY is (scaledSize * sourcePrice).
+      const tradeCost = toDecimal(data.scaledSize).times(toDecimal(data.sourcePrice));
+      const newExposure = toDecimal(currentExposure).plus(tradeCost);
+
+      // Enforce BOTH:
+      // - Absolute max exposure per market (safety backstop)
+      // - Percent-of-balance cap (maxMarketPercent) based on the current trading base
+      const settings = await this.system.getSettings();
+      if (settings.ignoreExposureCaps === true) {
+        // Testing mode: allow mirroring whale size even if it exceeds configured caps.
+        // NOTE: other safety rules still apply (kill switch, address enabled, etc).
+        return { valid: true };
+      }
+      const absoluteCap = toDecimal(settings.maxExposurePerMarket || config.safety.maxExposurePerMarket);
+      const percentCap = toDecimal(settings.accountBalance || 0)
+        .times(toDecimal(settings.maxMarketPercent || 0))
+        .div(100);
+      const effectiveCap = Decimal.min(absoluteCap, percentCap);
+
+      if (newExposure.greaterThan(effectiveCap)) {
+        return {
+          valid: false,
+          reason: "MAX_EXPOSURE_REACHED",
+          details: {
+            currentExposure,
+            tradeCost: tradeCost.toFixed(8),
+            newExposure: newExposure.toFixed(8),
+            max: effectiveCap.toFixed(8),
+            absoluteCap: absoluteCap.toFixed(8),
+            percentCap: percentCap.toFixed(8),
+            accountBalance: settings.accountBalance,
+            maxMarketPercent: settings.maxMarketPercent,
+          },
+        };
+      }
+
+      // 5.5 Check available wallet balance (LIVE only; BUY only)
+      // In dry run, we intentionally allow execution regardless of real wallet funds.
+      // In live, avoid noisy failures/retries by skipping early if we can't afford the trade.
+      if (settings.dryRunMode !== true) {
+        const estimatedCost = tradeCost; // we place a LIMIT order at sourcePrice
+        // Small buffer for fees/slippage; keep it small so $100 tests still place trades.
+        const buffer = Decimal.max(toDecimal("0.10"), estimatedCost.times(toDecimal("0.01"))); // max($0.10, 1%)
+        const required = estimatedCost.plus(buffer);
+        const available = toDecimal(settings.accountBalance || 0);
+
+        if (available.lessThan(required)) {
+          return {
+            valid: false,
+            reason: "INSUFFICIENT_BALANCE",
+            details: {
+              available: available.toFixed(6),
+              estimatedCost: estimatedCost.toFixed(8),
+              buffer: buffer.toFixed(8),
+              required: required.toFixed(8),
+              note: "LIVE balance check (USDC.e)",
+            },
+          };
+        }
+      }
+    }
+
+    // 6. Check price deviation for both BUY and SELL trades
+    const priceValidation = await this.validatePrice(data, address[0]);
+    if (!priceValidation.valid) {
+      return priceValidation;
+    }
+
+    return { valid: true };
+  }
+
+  /**
+   * Validate price against deviation threshold
+   * - BUY: unfavorable if price went UP (paying more) - apply threshold
+   * - SELL: ALWAYS EXECUTE regardless of price (exit positions ASAP)
+   */
+  private async validatePrice(
+    data: ExecuteTradeJob,
+    address: typeof watchedAddresses.$inferSelect
+  ): Promise<{ valid: boolean; reason?: SkipReason; details?: Record<string, unknown> }> {
+    try {
+      // SELL trades ALWAYS execute - no price validation, exit positions immediately
+      if (data.side === "SELL") {
+        console.log(`[Executor] SELL trade - executing immediately (no price threshold)`);
+        return { valid: true };
+      }
+
+      // Fetch current price (only needed for BUY)
+      const currentPrice = await this.client.getPrice(data.outcomeId);
+
+      if (!currentPrice) {
+        console.log(
+          `[Executor] Could not fetch current price for ${data.outcomeId}, proceeding with caution`
+        );
+        return { valid: true };
+      }
+
+      // Calculate deviation with side awareness
+      const { deviation, isUnfavorable, direction } = calculatePriceDeviation(
+        data.sourcePrice,
+        currentPrice,
+        data.side
+      );
+
+      const threshold = parseFloat(address.priceDeviationThreshold);
+
+      console.log(
+        `[Executor] Price check [${data.side}]: source=${data.sourcePrice}, current=${currentPrice}, ` +
+          `deviation=${deviation}% (${direction}), threshold=${threshold}%, unfavorable=${isUnfavorable}`
+      );
+
+      // Skip BUY if price moved unfavorably beyond threshold
+      if (isUnfavorable && parseFloat(deviation) > threshold) {
+        return {
+          valid: false,
+          reason: "PRICE_MOVED_UNFAVORABLY",
+          details: {
+            sourcePrice: data.sourcePrice,
+            currentPrice,
+            deviation,
+            threshold,
+            direction,
+            side: data.side,
+          },
+        };
+      }
+
+      // Update intent with current price
+      await db
+        .update(executionIntents)
+        .set({ priceAtCreation: currentPrice })
+        .where(eq(executionIntents.id, data.executionIntentId));
+
+      return { valid: true };
+    } catch (error) {
+      console.error("[Executor] Error validating price:", error);
+      // If we can't validate price, proceed with caution but log warning
+      return { valid: true };
+    }
+  }
+
+  /**
+   * Execute the trade
+   */
+  private async executeTrade(
+    data: ExecuteTradeJob,
+    startTime: number
+  ): Promise<void> {
+    console.log(
+      `[Executor] Executing trade: ${data.side} ${data.scaledSize} @ market ${data.marketId}`
+    );
+
+    // Place the order
+    const result = await this.client.placeOrder({
+      tokenId: data.outcomeId,
+      side: data.side,
+      size: data.scaledSize,
+      price: data.sourcePrice, // Use source price as limit price for safety
+    });
+
+    const executionLatency = Date.now() - startTime;
+
+    // Calculate slippage if we have execution price
+    let slippage: string | undefined;
+    if (result.avgPrice) {
+      const sourcePrice = toDecimal(data.sourcePrice);
+      const execPrice = toDecimal(result.avgPrice);
+      slippage = execPrice
+        .minus(sourcePrice)
+        .dividedBy(sourcePrice)
+        .times(100)
+        .abs()
+        .toFixed(6);
+    }
+
+    // Calculate P/L for SELL/REDEEM trades
+    let realizedPnl: string | undefined;
+    if (data.side === "SELL" || data.side === "REDEEM") {
+      // Look up the position to get the average entry price
+      const position = await db
+        .select()
+        .from(positions)
+        .where(
+          and(
+            eq(positions.marketId, data.marketId),
+            eq(positions.outcomeId, data.outcomeId),
+            eq(positions.watchedAddressId, data.watchedAddressId)
+          )
+        )
+        .limit(1);
+
+      if (position[0]) {
+        const avgEntryPrice = toDecimal(position[0].averageEntryPrice);
+        const exitPrice = toDecimal(result.avgPrice || data.sourcePrice);
+        const size = toDecimal(result.filledSize || data.scaledSize);
+        
+        if (data.side === "REDEEM") {
+          // For REDEEM: P/L = (1 - avgEntryPrice) * size (if winning outcome)
+          // or P/L = -avgEntryPrice * size (if losing outcome)
+          // Since we're redeeming, we assume winning outcome
+          realizedPnl = toDecimal("1").minus(avgEntryPrice).times(size).toFixed(8);
+        } else {
+          // For SELL: P/L = (exitPrice - avgEntryPrice) * size
+          realizedPnl = exitPrice.minus(avgEntryPrice).times(size).toFixed(8);
+        }
+        
+        console.log(`[Executor] Calculated P/L for ${data.side}: $${realizedPnl} (entry: ${avgEntryPrice}, exit: ${exitPrice})`);
+      }
+    }
+
+    // Record executed trade (use null instead of undefined for optional fields)
+    // DB enforces uniqueness by executionIntentId; if we hit a duplicate, treat as idempotent.
+    try {
+      await db.insert(executedTrades).values({
+        executionIntentId: data.executionIntentId ?? null,
+        watchedAddressId: data.watchedAddressId,
+        observedTradeId: data.observedTradeId ?? null,
+        orderId: result.orderId,
+        marketId: data.marketId,
+        outcomeId: data.outcomeId,
+        side: data.side,
+        requestedPrice: data.sourcePrice,
+        executedPrice: result.avgPrice,
+        requestedSize: data.scaledSize,
+        executedSize: result.filledSize,
+        slippage,
+        realizedPnl,
+        status: result.status === "simulated" ? "filled" : result.status,
+        executionLatencyMs: executionLatency,
+        rawResponse: result,
+        executedAt: new Date(),
+      });
+    } catch (e: any) {
+      // postgres unique violation
+      if (e?.code === "23505" && data.executionIntentId) {
+        console.warn(
+          `[Executor] Duplicate executed_trades for intent ${data.executionIntentId} (unique constraint) - treating as idempotent`
+        );
+        await this.updateIntentStatus(data.executionIntentId, "completed");
+        return;
+      }
+      throw e;
+    }
+
+    // Update execution intent
+    await this.updateIntentStatus(data.executionIntentId, "completed");
+
+    // Update position
+    await this.updatePosition(data, result);
+
+    // Increment trade counter
+    this.tradesThisMinute++;
+
+    console.log(
+      `[Executor] Trade executed successfully: ${result.orderId} (latency: ${executionLatency}ms)`
+    );
+  }
+
+  /**
+   * Skip a trade and record the reason
+   */
+  private async skipTrade(
+    data: ExecuteTradeJob,
+    reason: SkipReason,
+    details?: Record<string, unknown>
+  ): Promise<void> {
+    console.log(`[Executor] Skipping trade: ${reason}`, details);
+
+    // Record skipped trade (use null instead of undefined for optional fields)
+    await db.insert(skippedTrades).values({
+      observedTradeId: data.observedTradeId ?? null,
+      watchedAddressId: data.watchedAddressId,
+      executionIntentId: data.executionIntentId ?? null,
+      reason,
+      details: details || null,
+      sourcePrice: data.sourcePrice,
+      currentPrice: (details?.currentPrice as string) ?? null,
+      priceDeviation: (details?.deviation as string) ?? null,
+      thresholdAtTime: (details?.threshold as string) ?? null,
+    });
+
+    // Update execution intent (only if we have an intent ID)
+    if (data.executionIntentId) {
+      await db
+        .update(executionIntents)
+        .set({
+          status: "skipped",
+          lastError: reason,
+          updatedAt: new Date(),
+        })
+        .where(eq(executionIntents.id, data.executionIntentId));
+    }
+  }
+
+  /**
+   * Update position after trade execution
+   * Uses UPSERT logic: updates existing open position or creates new one
+   */
+  private async updatePosition(
+    data: ExecuteTradeJob,
+    result: { filledSize?: string; avgPrice?: string }
+  ): Promise<void> {
+    const filledSize = result.filledSize || data.scaledSize;
+    const avgPrice = result.avgPrice || data.sourcePrice;
+
+    // Find existing position row for this (address, market, outcome).
+    // NOTE: positions table has a UNIQUE constraint on (watchedAddressId, marketId, outcomeId),
+    // so we must treat this as a single updatable row and "re-open" it on new BUYs if previously closed.
+    const existing = await db
+      .select()
+      .from(positions)
+      .where(
+        and(
+          eq(positions.watchedAddressId, data.watchedAddressId),
+          eq(positions.marketId, data.marketId),
+          eq(positions.outcomeId, data.outcomeId)
+        )
+      )
+      .limit(1);
+
+    if (existing[0]) {
+      // Update existing position
+      const position = existing[0];
+      const currentSize = toDecimal(position.size);
+      const currentCost = toDecimal(position.totalCost);
+      const tradeSize = toDecimal(filledSize);
+      const tradePrice = toDecimal(avgPrice);
+
+      if (data.side === "BUY") {
+        // If previously closed, "re-open" with fresh cost basis (keep realized P/L history)
+        const baseSize = position.isOpen ? currentSize : toDecimal(0);
+        const baseCost = position.isOpen ? currentCost : toDecimal(0);
+
+        const newSize = baseSize.plus(tradeSize);
+        const newCost = baseCost.plus(tradeSize.times(tradePrice));
+        const newAvgPrice = newSize.isZero() ? toDecimal(0) : newCost.dividedBy(newSize);
+
+        await db
+          .update(positions)
+          .set({
+            size: newSize.toFixed(8),
+            totalCost: newCost.toFixed(8),
+            averageEntryPrice: newAvgPrice.toFixed(8),
+            lastPrice: avgPrice,
+            isOpen: true,
+            closedAt: null,
+            updatedAt: new Date(),
+          })
+          .where(eq(positions.id, position.id));
+      } else if (data.side === "SELL") {
+        // Reduce position (cannot go below 0). Realized P/L is computed against average entry cost.
+        const avgEntry = toDecimal(position.averageEntryPrice);
+        const sellSize = Decimal.min(currentSize, tradeSize);
+        const newSize = currentSize.minus(sellSize);
+
+        const pnl = sellSize.times(tradePrice.minus(avgEntry));
+        const newRealizedPnl = toDecimal(position.realizedPnl).plus(pnl);
+
+        // IMPORTANT:
+        // - For PARTIAL sells: keep totalCost as remaining open cost basis.
+        // - For FULL close: preserve the final closed snapshot (size/cost/entry) for UI + audit trail.
+        //   Closed positions are excluded from exposure sums, so keeping these fields is safe.
+        const isClosing = newSize.isZero();
+        const newCost = isClosing ? currentCost : avgEntry.times(newSize);
+        const sizeToPersist = isClosing ? currentSize : newSize;
+
+        await db
+          .update(positions)
+          .set({
+            size: sizeToPersist.toFixed(8),
+            totalCost: newCost.toFixed(8),
+            realizedPnl: newRealizedPnl.toFixed(8),
+            // IMPORTANT: once a position is fully closed, it can no longer have unrealized P/L.
+            // If we don't zero this, stale negative unrealized from the price updater will keep
+            // dragging global P/L lower than the wallet actually experienced.
+            unrealizedPnl: isClosing ? "0" : position.unrealizedPnl,
+            lastPrice: avgPrice,
+            isOpen: !isClosing,
+            closedAt: isClosing ? new Date() : null,
+            updatedAt: new Date(),
+          })
+          .where(eq(positions.id, position.id));
+      } else if (data.side === "REDEEM") {
+        // Close position with redemption
+        const avgEntry = toDecimal(position.averageEntryPrice);
+        // Assume redeem at $1 for winning outcome, $0 for losing
+        const redeemPrice = toDecimal(1); // This should be determined by market settlement
+        const pnl = currentSize.times(redeemPrice.minus(avgEntry));
+        const newRealizedPnl = toDecimal(position.realizedPnl).plus(pnl);
+
+        await db
+          .update(positions)
+          .set({
+            // Preserve closed snapshot fields for UI + audit trail.
+            // Closed positions are excluded from exposure sums, so this won't affect risk limits.
+            size: currentSize.toFixed(8),
+            totalCost: currentCost.toFixed(8),
+            averageEntryPrice: position.averageEntryPrice,
+            unrealizedPnl: "0",
+            realizedPnl: newRealizedPnl.toFixed(8),
+            lastPrice: position.lastPrice ?? redeemPrice.toFixed(8),
+            isOpen: false,
+            closedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(eq(positions.id, position.id));
+      }
+    } else if (data.side === "BUY") {
+      // Create new position (first time we've ever seen this market/outcome for this watched address)
+      const tradeSize = toDecimal(filledSize);
+      const tradePrice = toDecimal(avgPrice);
+
+      // PRIORITY: Use fallback data from observed trade (already validated in watcher)
+      // Only try fresh API if we don't have fallback data
+      let marketSlug = data.marketSlug;
+      let marketQuestion = data.marketQuestion;
+      let outcomeName = data.outcomeName;
+      
+      // Only fetch fresh data if we don't have the question from observed trade
+      if (!marketQuestion) {
+        try {
+          const market = await this.client.getGammaMarket(data.marketId);
+          if (market && market.question) {
+            marketSlug = market.slug;
+            marketQuestion = market.question;
+            
+            if (market.tokens && Array.isArray(market.tokens)) {
+              const token = market.tokens.find((t: any) => t.token_id === data.outcomeId);
+              outcomeName = token?.outcome || outcomeName;
+            }
+          }
+        } catch (error) {
+          console.warn(`[Executor] Failed to fetch fresh market data`);
+        }
+      }
+      
+      // Validate we have market data
+      if (!marketQuestion) {
+        console.warn(`[Executor] Cannot create position: no market data available for ${data.marketId}`);
+        await this.logSystemError({
+          component: "executor",
+          severity: "warning",
+          errorCode: "POSITION_TRACKING_FAILED",
+          message: `Position not created: no market data for ${data.marketId}`,
+          context: { marketId: data.marketId, observedTradeId: data.observedTradeId, watchedAddressId: data.watchedAddressId },
+        });
+        return;
+      }
+
+      // Check for banned markets
+      if (marketQuestion.toLowerCase().includes("biden")) {
+        console.warn(`[Executor] BLOCKED position creation - banned market: "${marketQuestion}"`);
+        return; // Don't log error, just skip silently
+      }
+
+      await db.insert(positions).values({
+        watchedAddressId: data.watchedAddressId,
+        marketId: data.marketId,
+        marketSlug: marketSlug,
+        marketQuestion: marketQuestion,
+        outcomeName: outcomeName,
+        outcomeId: data.outcomeId,
+        size: tradeSize.toFixed(8),
+        averageEntryPrice: tradePrice.toFixed(8),
+        totalCost: tradeSize.times(tradePrice).toFixed(8),
+        lastPrice: avgPrice,
+      });
+      
+      console.log(`[Executor] Created position: ${marketQuestion} - ${outcomeName || 'Unknown'} (${tradeSize.toFixed(2)} shares)`);
+    }
+  }
+
+  /**
+   * Check trade rate limit
+   */
+  private checkTradeRateLimit(): boolean {
+    // Reset counter if minute has passed
+    if (Date.now() - this.lastMinuteReset > 60000) {
+      this.tradesThisMinute = 0;
+      this.lastMinuteReset = Date.now();
+    }
+
+    return this.tradesThisMinute < config.safety.maxTradesPerMinute;
+  }
+
+  /**
+   * Get count of open positions
+   */
+  private async getOpenPositionsCount(): Promise<number> {
+    const result = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(positions)
+      .where(eq(positions.isOpen, true));
+
+    return Number(result[0]?.count || 0);
+  }
+
+  /**
+   * Get current exposure for a market
+   */
+  private async getMarketExposure(marketId: string): Promise<string> {
+    const result = await db
+      .select({ total: sql<string>`coalesce(sum(${positions.totalCost}), 0)` })
+      .from(positions)
+      .where(and(eq(positions.marketId, marketId), eq(positions.isOpen, true)));
+
+    return result[0]?.total || "0";
+  }
+
+  /**
+   * Get system state value
+   */
+  private async getSystemState(key: string): Promise<unknown> {
+    const result = await db
+      .select()
+      .from(systemState)
+      .where(eq(systemState.key, key))
+      .limit(1);
+
+    return result[0]?.value;
+  }
+
+  /**
+   * Update execution intent status
+   */
+  private async updateIntentStatus(
+    intentId: string | null | undefined,
+    status: string
+  ): Promise<void> {
+    // Skip if no intent ID (e.g., manual liquidations)
+    if (!intentId) return;
+    
+    await db
+      .update(executionIntents)
+      .set({
+        status,
+        updatedAt: new Date(),
+        executedAt: status === "completed" ? new Date() : undefined,
+      })
+      .where(eq(executionIntents.id, intentId));
+  }
+
+  /**
+   * Log a system error
+   */
+  private async logSystemError(params: {
+    component: string;
+    message: string;
+    severity?: string;
+    errorCode?: string;
+    stackTrace?: string;
+    context?: unknown;
+  }): Promise<void> {
+    try {
+      const severity = params.severity ?? "error";
+      await db.insert(systemErrors).values({
+        component: params.component,
+        severity,
+        errorCode: params.errorCode,
+        message: params.message,
+        stackTrace: params.stackTrace,
+        context: params.context ? JSON.parse(JSON.stringify(params.context)) : null,
+      });
+    } catch (error) {
+      console.error("[Executor] Failed to log system error:", error);
+    }
+  }
+
+  /**
+   * Cancel stale LIVE orders that haven't filled
+   * Orders older than STALE_ORDER_TIMEOUT_MS (default 2 minutes) are cancelled
+   */
+  async cancelStaleOrders(): Promise<{ checked: number; cancelled: number }> {
+    const cutoffTime = new Date(Date.now() - this.STALE_ORDER_TIMEOUT_MS);
+    const cutoffIso = cutoffTime.toISOString();
+    
+    // Find LIVE orders older than the cutoff
+    const staleOrders = await db
+      .select()
+      .from(executedTrades)
+      .where(
+        and(
+          eq(executedTrades.status, "LIVE"),
+          sql`${executedTrades.createdAt} < ${cutoffIso}::timestamp`
+        )
+      );
+
+    if (staleOrders.length === 0) {
+      return { checked: 0, cancelled: 0 };
+    }
+
+    console.log(`[Executor] Found ${staleOrders.length} stale LIVE orders to cancel`);
+
+    let cancelled = 0;
+    for (const order of staleOrders) {
+      if (!order.orderId) {
+        console.warn(`[Executor] Stale order ${order.id} has no orderId, marking as CANCELLED`);
+        await db
+          .update(executedTrades)
+          .set({ status: "CANCELLED", updatedAt: new Date() })
+          .where(eq(executedTrades.id, order.id));
+        cancelled++;
+        continue;
+      }
+
+      try {
+        // Try to cancel on Polymarket
+        const success = await this.client.cancelOrder(order.orderId);
+        
+        if (success) {
+          console.log(`[Executor] Cancelled stale order ${order.orderId}`);
+          await db
+            .update(executedTrades)
+            .set({ status: "CANCELLED", updatedAt: new Date() })
+            .where(eq(executedTrades.id, order.id));
+          cancelled++;
+        } else {
+          console.warn(`[Executor] Failed to cancel order ${order.orderId}, may already be filled or cancelled`);
+          // Check the order status on Polymarket
+          // For now, just mark it as cancelled in our DB
+          await db
+            .update(executedTrades)
+            .set({ status: "CANCELLED", updatedAt: new Date() })
+            .where(eq(executedTrades.id, order.id));
+          cancelled++;
+        }
+      } catch (error) {
+        console.error(`[Executor] Error cancelling order ${order.orderId}:`, error);
+        // Still mark as cancelled in our DB to prevent repeated attempts
+        await db
+          .update(executedTrades)
+          .set({ status: "CANCELLED", updatedAt: new Date() })
+          .where(eq(executedTrades.id, order.id));
+        cancelled++;
+      }
+
+      // Small delay between cancellations
+      await new Promise(r => setTimeout(r, 500));
+    }
+
+    if (cancelled > 0) {
+      console.log(`[Executor] Cancelled ${cancelled}/${staleOrders.length} stale orders`);
+    }
+
+    return { checked: staleOrders.length, cancelled };
+  }
+}
+
+// Singleton instance
+let executorInstance: ExecutorService | null = null;
+
+export function getExecutorService(): ExecutorService {
+  if (!executorInstance) {
+    executorInstance = new ExecutorService();
+  }
+  return executorInstance;
+}
+

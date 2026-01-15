@@ -1,0 +1,1 @@
+ALTER TABLE "execution_intents" ALTER COLUMN "observed_trade_id" DROP NOT NULL;

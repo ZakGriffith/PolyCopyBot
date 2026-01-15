@@ -1,0 +1,586 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useCopyBotStore } from "../_store";
+
+type BuySizingMode = "TARGET_SPEND" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
+type SellSizingMode = "PROPORTIONAL" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
+
+export function GlobalTradingSettingsCard() {
+  const { status, updateSettings, fetchStatus, error, clearError } = useCopyBotStore();
+
+  const s = status?.settings;
+  const hasSettings = !!s;
+
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Core global knobs (the ones that create the most confusion vs per-wallet)
+  const [buyEnabled, setBuyEnabled] = useState<boolean>(s?.buyEnabled ?? true);
+  const [buySizingMode, setBuySizingMode] = useState<BuySizingMode>((s?.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE");
+  const [sellSizingMode, setSellSizingMode] = useState<SellSizingMode>((s?.sellSizingMode as SellSizingMode) ?? "MIRROR_WHALE_SIZE");
+
+  const [buyTargetSpendUsd, setBuyTargetSpendUsd] = useState<number>(s?.buyTargetSpendUsd ?? 2);
+  const [mirrorWhaleUsdPercent, setMirrorWhaleUsdPercent] = useState<number>(s?.mirrorWhaleUsdPercent ?? 10);
+  const [buyMaxAgeSeconds, setBuyMaxAgeSeconds] = useState<number>(s?.buyMaxAgeSeconds ?? 60);
+  const [minSellShares, setMinSellShares] = useState<number>(s?.minSellShares ?? 0);
+
+  // Global safety + defaults
+  const [maxOpenPositions, setMaxOpenPositions] = useState<number>(s?.maxOpenPositions ?? 20);
+  const [defaultPriceDeviationThreshold, setDefaultPriceDeviationThreshold] = useState<number>(
+    s?.defaultPriceDeviationThreshold ?? 7
+  );
+  const [maxMarketPercent, setMaxMarketPercent] = useState<number>(s?.maxMarketPercent ?? 25);
+
+  // Advanced / less-frequently touched
+  const [maxTradesPerMinute, setMaxTradesPerMinute] = useState<number>(s?.maxTradesPerMinute ?? 30);
+  const [maxExposurePerMarket, setMaxExposurePerMarket] = useState<number>(s?.maxExposurePerMarket ?? 1000);
+
+  const [takeProfitEnabled, setTakeProfitEnabled] = useState<boolean>(s?.takeProfitEnabled ?? false);
+  const [takeProfitThresholdPct, setTakeProfitThresholdPct] = useState<number>(s?.takeProfitThresholdPct ?? 20);
+  const [takeProfitMinSellPercent, setTakeProfitMinSellPercent] = useState<number>(s?.takeProfitMinSellPercent ?? 50);
+
+  const [allowMarketSports, setAllowMarketSports] = useState<boolean>(s?.allowMarketSports ?? true);
+  const [allowMarketCrypto, setAllowMarketCrypto] = useState<boolean>(s?.allowMarketCrypto ?? true);
+  const [allowMarketPolitics, setAllowMarketPolitics] = useState<boolean>(s?.allowMarketPolitics ?? true);
+  const [allowMarketOther, setAllowMarketOther] = useState<boolean>(s?.allowMarketOther ?? true);
+
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "success" | "error">("idle");
+  const [saveMessage, setSaveMessage] = useState<string>("");
+
+  useEffect(() => {
+    if (!s) return;
+    setBuyEnabled(s.buyEnabled ?? true);
+    setBuySizingMode((s.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE");
+    setSellSizingMode((s.sellSizingMode as SellSizingMode) ?? "MIRROR_WHALE_SIZE");
+    setBuyTargetSpendUsd(s.buyTargetSpendUsd ?? 2);
+    setMirrorWhaleUsdPercent(s.mirrorWhaleUsdPercent ?? 10);
+    setBuyMaxAgeSeconds(s.buyMaxAgeSeconds ?? 60);
+    setMinSellShares(s.minSellShares ?? 0);
+    setMaxOpenPositions(s.maxOpenPositions ?? 20);
+    setDefaultPriceDeviationThreshold(s.defaultPriceDeviationThreshold ?? 7);
+    setMaxMarketPercent(s.maxMarketPercent ?? 25);
+    setMaxTradesPerMinute(s.maxTradesPerMinute ?? 30);
+    setMaxExposurePerMarket(s.maxExposurePerMarket ?? 1000);
+    setTakeProfitEnabled(s.takeProfitEnabled ?? false);
+    setTakeProfitThresholdPct(s.takeProfitThresholdPct ?? 20);
+    setTakeProfitMinSellPercent(s.takeProfitMinSellPercent ?? 50);
+    setAllowMarketSports(s.allowMarketSports ?? true);
+    setAllowMarketCrypto(s.allowMarketCrypto ?? true);
+    setAllowMarketPolitics(s.allowMarketPolitics ?? true);
+    setAllowMarketOther(s.allowMarketOther ?? true);
+  }, [s]);
+
+  const verifySavedSettings = (latest: typeof s, next: Record<string, unknown>) => {
+    if (!latest) return false;
+    return Object.entries(next).every(([key, value]) => {
+      if (value === undefined) return true;
+      const current = (latest as Record<string, unknown>)[key];
+      if (typeof value === "number" && typeof current === "number") {
+        return Number(current) === Number(value);
+      }
+      return current === value;
+    });
+  };
+
+  const usesWhaleUsdPercent = buySizingMode === "MIRROR_WHALE_USD_PERCENT" || sellSizingMode === "MIRROR_WHALE_USD_PERCENT";
+  const maxMarketPercentLimit = s?.dryRunMode ? 1000 : 100;
+  const maxMarketPercentError =
+    !Number.isFinite(maxMarketPercent) || maxMarketPercent < 0 || maxMarketPercent > maxMarketPercentLimit;
+  const canSave = hasSettings && !isSaving && !maxMarketPercentError;
+
+  const dirty = useMemo(() => {
+    if (!s) return false;
+    return (
+      (s.buyEnabled ?? true) !== buyEnabled ||
+      (s.buySizingMode ?? "MIRROR_WHALE_SIZE") !== buySizingMode ||
+      (s.sellSizingMode ?? "MIRROR_WHALE_SIZE") !== sellSizingMode ||
+      (s.buyTargetSpendUsd ?? 2) !== buyTargetSpendUsd ||
+      (s.mirrorWhaleUsdPercent ?? 10) !== mirrorWhaleUsdPercent ||
+      (s.buyMaxAgeSeconds ?? 60) !== buyMaxAgeSeconds ||
+      (s.minSellShares ?? 0) !== minSellShares ||
+      (s.maxOpenPositions ?? 20) !== maxOpenPositions ||
+      (s.defaultPriceDeviationThreshold ?? 7) !== defaultPriceDeviationThreshold ||
+      (s.maxMarketPercent ?? 25) !== maxMarketPercent ||
+      (s.maxTradesPerMinute ?? 30) !== maxTradesPerMinute ||
+      (s.maxExposurePerMarket ?? 1000) !== maxExposurePerMarket ||
+      (s.takeProfitEnabled ?? false) !== takeProfitEnabled ||
+      (s.takeProfitThresholdPct ?? 20) !== takeProfitThresholdPct ||
+      (s.takeProfitMinSellPercent ?? 50) !== takeProfitMinSellPercent ||
+      (s.allowMarketSports ?? true) !== allowMarketSports ||
+      (s.allowMarketCrypto ?? true) !== allowMarketCrypto ||
+      (s.allowMarketPolitics ?? true) !== allowMarketPolitics ||
+      (s.allowMarketOther ?? true) !== allowMarketOther
+    );
+  }, [
+    s,
+    buyEnabled,
+    buySizingMode,
+    sellSizingMode,
+    buyTargetSpendUsd,
+    mirrorWhaleUsdPercent,
+    buyMaxAgeSeconds,
+    minSellShares,
+    maxOpenPositions,
+    defaultPriceDeviationThreshold,
+    maxMarketPercent,
+    maxTradesPerMinute,
+    maxExposurePerMarket,
+    takeProfitEnabled,
+    takeProfitThresholdPct,
+    takeProfitMinSellPercent,
+    allowMarketSports,
+    allowMarketCrypto,
+    allowMarketPolitics,
+    allowMarketOther,
+  ]);
+
+  const onSave = async () => {
+    setIsSaving(true);
+    setSaveState("saving");
+    setSaveMessage("");
+    clearError();
+    try {
+      const payload = {
+        // Core
+        buyEnabled,
+        buySizingMode,
+        sellSizingMode,
+        buyTargetSpendUsd,
+        mirrorWhaleUsdPercent,
+        buyMaxAgeSeconds,
+        minSellShares,
+        // Safety/defaults
+        maxOpenPositions,
+        defaultPriceDeviationThreshold,
+        maxMarketPercent,
+        // Advanced
+        maxTradesPerMinute,
+        maxExposurePerMarket,
+        takeProfitEnabled,
+        takeProfitThresholdPct,
+        takeProfitMinSellPercent,
+        allowMarketSports,
+        allowMarketCrypto,
+        allowMarketPolitics,
+        allowMarketOther,
+      };
+
+      const result = await updateSettings(payload);
+      if (!result.success) {
+        setSaveState("error");
+        setSaveMessage(result.error || "Failed to save settings.");
+        return;
+      }
+
+      await fetchStatus();
+      const latestSettings = useCopyBotStore.getState().status?.settings;
+      if (verifySavedSettings(latestSettings, payload)) {
+        setSaveState("success");
+      } else {
+        setSaveState("error");
+        setSaveMessage("Save did not persist. Please try again.");
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div
+      id="global-settings"
+      className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-5"
+    >
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-semibold text-white">Global copy-trading settings</h2>
+          <p className="text-sm text-slate-400 mt-1">
+            These apply to <span className="text-slate-200 font-medium">all</span> watched wallets. Per-wallet overrides live in each wallet&apos;s{" "}
+            <span className="text-slate-200 font-medium">Edit</span> panel.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={onSave}
+            disabled={!canSave}
+            className="px-4 py-2 rounded-lg bg-violet-600 text-white hover:bg-violet-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-semibold"
+          >
+            {isSaving ? "Saving…" : "Save changes"}
+          </button>
+        </div>
+      </div>
+
+      {!hasSettings && (
+        <div className="mt-4 text-slate-400 text-sm">Loading settings…</div>
+      )}
+
+      {error && saveState !== "error" && (
+        <div className="mt-4 flex items-start justify-between gap-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+          <div>{error}</div>
+          <button
+            onClick={clearError}
+            className="text-red-200/80 hover:text-red-100 text-xs"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {saveState !== "idle" && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
+          <div className="w-full max-w-sm rounded-xl border border-slate-700/60 bg-slate-900 p-5 text-slate-100 shadow-xl">
+            {saveState === "saving" && (
+              <div className="flex items-center gap-3">
+                <div className="h-6 w-6 animate-spin rounded-full border-2 border-slate-300 border-t-transparent" />
+                <div className="text-sm font-medium">Saving settings...</div>
+              </div>
+            )}
+
+            {saveState === "success" && (
+              <div className="space-y-4">
+                <div className="text-sm font-semibold text-emerald-300">Data saved</div>
+                <div className="text-sm text-slate-300">
+                  Your settings were saved and verified.
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => setSaveState("idle")}
+                    className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-400"
+                  >
+                    OK
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {saveState === "error" && (
+              <div className="space-y-4">
+                <div className="text-sm font-semibold text-red-300">Save failed</div>
+                <div className="text-sm text-slate-300">
+                  {saveMessage || "We could not confirm the save. Please try again."}
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    onClick={() => setSaveState("idle")}
+                    className="rounded-lg bg-slate-700 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-600"
+                  >
+                    OK
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {hasSettings && (
+        <div className="mt-5 grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Core behavior */}
+          <div className="bg-slate-800/40 border border-slate-700/40 rounded-xl p-4">
+            <div className="text-sm font-semibold text-white mb-3">Core behavior</div>
+
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-slate-200 text-sm font-medium">BUY enabled</div>
+                <div className="text-xs text-slate-500">When off, we still allow SELL/REDEEM.</div>
+              </div>
+              <button
+                onClick={() => setBuyEnabled(v => !v)}
+                className={`w-12 h-6 rounded-full transition-colors ${buyEnabled ? "bg-emerald-500" : "bg-slate-600"}`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full bg-white transform transition-transform ${
+                    buyEnabled ? "translate-x-6" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="mt-3">
+              <label className="text-xs text-slate-400 block mb-1">BUY sizing mode (global)</label>
+              <select
+                value={buySizingMode}
+                onChange={e => setBuySizingMode(e.target.value as BuySizingMode)}
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-violet-500 text-sm"
+              >
+                <option value="TARGET_SPEND">Target spend ($)</option>
+                <option value="MIRROR_WHALE_USD_PERCENT">Mirror whale USD (%)</option>
+                <option value="MIRROR_WHALE_SIZE">Mirror whale shares (uses per-wallet multiplier)</option>
+              </select>
+            </div>
+
+            <div className="mt-3">
+              <label className="text-xs text-slate-400 block mb-1">SELL sizing mode (global)</label>
+              <select
+                value={sellSizingMode}
+                onChange={e => setSellSizingMode(e.target.value as SellSizingMode)}
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-violet-500 text-sm"
+              >
+                <option value="PROPORTIONAL">Proportional (sell % of our position)</option>
+                <option value="MIRROR_WHALE_USD_PERCENT">Mirror whale USD (%)</option>
+                <option value="MIRROR_WHALE_SIZE">Mirror whale shares (uses per-wallet multiplier)</option>
+              </select>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">BUY target spend ($)</label>
+                <input
+                  type="number"
+                  value={buyTargetSpendUsd}
+                  onChange={e => setBuyTargetSpendUsd(Number(e.target.value))}
+                  min={0}
+                  step={0.5}
+                  disabled={buySizingMode !== "TARGET_SPEND"}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white disabled:opacity-60 text-sm"
+                />
+                <div className="mt-1 text-[11px] text-slate-500 leading-snug">
+                  <span className="text-slate-300 font-medium">What it is:</span> the approximate $ amount we try to spend per BUY.
+                  <br />
+                  <span className="text-slate-300 font-medium">When it applies:</span> only when BUY sizing mode is{" "}
+                  <span className="text-slate-300">Target spend ($)</span>.
+                </div>
+              </div>
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Mirror whale USD % (global)</label>
+                <input
+                  type="number"
+                  value={mirrorWhaleUsdPercent}
+                  onChange={e => setMirrorWhaleUsdPercent(Number(e.target.value))}
+                  min={0}
+                  max={200}
+                  step={0.5}
+                  disabled={!usesWhaleUsdPercent}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white disabled:opacity-60 text-sm"
+                />
+                <div className="mt-1 text-[11px] text-slate-500 leading-snug">
+                  Used when a wallet&apos;s <span className="text-slate-300">Mirror whale USD % override</span> is blank.
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">BUY max age (sec)</label>
+                <input
+                  type="number"
+                  value={buyMaxAgeSeconds}
+                  onChange={e => setBuyMaxAgeSeconds(Number(e.target.value))}
+                  min={5}
+                  max={600}
+                  step={5}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Min sell shares</label>
+                <input
+                  type="number"
+                  value={minSellShares}
+                  onChange={e => setMinSellShares(Number(e.target.value))}
+                  min={0}
+                  step={1}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Safety + defaults */}
+          <div className="bg-slate-800/40 border border-slate-700/40 rounded-xl p-4">
+            <div className="text-sm font-semibold text-white mb-3">Safety & defaults</div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Max open positions</label>
+                <input
+                  type="number"
+                  value={maxOpenPositions}
+                  onChange={e => setMaxOpenPositions(Number(e.target.value))}
+                  min={1}
+                  max={1000}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Default price threshold (%)</label>
+                <input
+                  type="number"
+                  value={defaultPriceDeviationThreshold}
+                  onChange={e => setDefaultPriceDeviationThreshold(Number(e.target.value))}
+                  min={0}
+                  max={50}
+                  step={0.5}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm"
+                />
+                <div className="mt-1 text-[11px] text-slate-500 leading-snug">
+                  Warning: updating this overwrites each wallet&apos;s per-wallet threshold.
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-3">
+              <div className="text-xs text-slate-400 font-medium mb-2">Per‑market exposure caps</div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Max per market (% of balance)</label>
+                  <input
+                    type="number"
+                    value={maxMarketPercent}
+                    onChange={e => setMaxMarketPercent(Number(e.target.value))}
+                    min={0}
+                    max={maxMarketPercentLimit}
+                    step={0.5}
+                    className={`w-full px-3 py-2 bg-slate-900 border rounded-lg text-white text-sm ${
+                      maxMarketPercentError ? "border-red-500" : "border-slate-700"
+                    }`}
+                  />
+                  {maxMarketPercentError && (
+                    <div className="mt-1 text-[11px] text-red-400">
+                      Enter a % between 0 and {maxMarketPercentLimit}.
+                    </div>
+                  )}
+                  <div className="mt-1 text-[11px] text-slate-500 leading-snug">
+                    % cap in USD: ~$
+                    {Number(((s?.accountBalance ?? 0) * (maxMarketPercent / 100)).toFixed(2)).toFixed(2)}{" "}
+                    (balance ${Number((s?.accountBalance ?? 0).toFixed(2)).toFixed(2)}).
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Max per market ($ cap)</label>
+                  <input
+                    type="number"
+                    value={maxExposurePerMarket}
+                    onChange={e => setMaxExposurePerMarket(Number(e.target.value))}
+                    min={0}
+                    step={10}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm"
+                  />
+                  <div className="mt-1 text-[11px] text-slate-500 leading-snug">
+                    Absolute USD backstop for any single market.
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2 text-[11px] text-slate-500 leading-snug">
+                <span className="text-slate-300 font-medium">How it works:</span> the bot uses the smaller of these two caps.
+                If exceeded, trades are skipped with <span className="text-slate-300">MAX_EXPOSURE_REACHED</span>.
+                Setting the % cap to <span className="text-slate-300">0</span> effectively blocks all BUYs in any market
+                (USD cap will not apply).
+              </div>
+            </div>
+
+            <div className="mt-4 border-t border-slate-700/50 pt-3">
+              <div className="text-xs text-slate-400 font-medium mb-2">Per-wallet settings live below</div>
+              <ul className="text-[12px] text-slate-500 space-y-1">
+                <li>- Per-wallet <span className="text-slate-300">Trade size multiplier (%)</span> affects Mirror whale shares mode.</li>
+                <li>- Per-wallet <span className="text-slate-300">Mirror whale USD % override</span> only affects Mirror whale USD % mode.</li>
+                <li>- Per-wallet <span className="text-slate-300">Max unfavorable price move (%)</span> is a BUY-only skip guardrail.</li>
+              </ul>
+            </div>
+          </div>
+
+          {/* Advanced */}
+          <div className="bg-slate-800/40 border border-slate-700/40 rounded-xl p-4">
+            <div className="text-sm font-semibold text-white mb-3">Advanced (optional)</div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Max trades / min</label>
+                <input
+                  type="number"
+                  value={maxTradesPerMinute}
+                  onChange={e => setMaxTradesPerMinute(Number(e.target.value))}
+                  min={1}
+                  max={100}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">Max exposure / market ($)</label>
+                <input
+                  type="number"
+                  value={maxExposurePerMarket}
+                  onChange={e => setMaxExposurePerMarket(Number(e.target.value))}
+                  min={0}
+                  step={10}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="mt-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-slate-200 text-sm font-medium">Take profit</div>
+                  <div className="text-xs text-slate-500">Optional: force larger sells when in profit</div>
+                </div>
+                <button
+                  onClick={() => setTakeProfitEnabled(v => !v)}
+                  className={`w-12 h-6 rounded-full transition-colors ${takeProfitEnabled ? "bg-emerald-500" : "bg-slate-600"}`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white transform transition-transform ${
+                      takeProfitEnabled ? "translate-x-6" : "translate-x-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Profit threshold (%)</label>
+                  <input
+                    type="number"
+                    value={takeProfitThresholdPct}
+                    onChange={e => setTakeProfitThresholdPct(Number(e.target.value))}
+                    min={0}
+                    step={1}
+                    disabled={!takeProfitEnabled}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white disabled:opacity-60 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Min sell (%)</label>
+                  <input
+                    type="number"
+                    value={takeProfitMinSellPercent}
+                    onChange={e => setTakeProfitMinSellPercent(Number(e.target.value))}
+                    min={0}
+                    max={100}
+                    step={5}
+                    disabled={!takeProfitEnabled}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white disabled:opacity-60 text-sm"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 border-t border-slate-700/50 pt-3">
+              <div className="text-xs text-slate-400 font-medium mb-2">Market allowlist</div>
+              <div className="grid grid-cols-2 gap-2 text-sm">
+                {[
+                  ["Sports", allowMarketSports, setAllowMarketSports],
+                  ["Crypto", allowMarketCrypto, setAllowMarketCrypto],
+                  ["Politics", allowMarketPolitics, setAllowMarketPolitics],
+                  ["Other", allowMarketOther, setAllowMarketOther],
+                ].map(([label, value, setter]) => (
+                  <button
+                    key={String(label)}
+                    onClick={() => (setter as any)((v: boolean) => !v)}
+                    className={`px-3 py-2 rounded-lg border transition-colors ${
+                      (value as boolean)
+                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                        : "border-slate-700/60 bg-slate-900/40 text-slate-300"
+                    }`}
+                  >
+                    {String(label)}: {(value as boolean) ? "ON" : "OFF"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

@@ -1,0 +1,55 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1767722919025,
+      "tag": "0000_parallel_red_wolf",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1767743039129,
+      "tag": "0001_military_swordsman",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1767897935048,
+      "tag": "0002_open_oracle",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1768270000000,
+      "tag": "0003_executed_trades_intent_unique_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1768271000000,
+      "tag": "0004_schema_consistency_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1768374000000,
+      "tag": "0005_skipped_trades_observed_unique_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1768374100000,
+      "tag": "0006_wallet_mirror_whale_usd_percent_override",
+      "breakpoints": true
+    }
+  ]
+}

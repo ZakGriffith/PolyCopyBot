@@ -1,0 +1,621 @@
+"use client";
+
+import { useState, useEffect } from "react";
+import { useCopyBotStore } from "../_store";
+import { API_URL } from "../_utils/apiUrl";
+
+type PnlPeriod = "1d" | "7d" | "1m" | "1y" | "all";
+
+interface SystemError {
+  id: string;
+  source: string;
+  severity: string;
+  message: string;
+  stack?: string;
+  resolved: boolean;
+  createdAt: string;
+}
+
+interface FailedJob {
+  id: string;
+  name: string;
+  data: {
+    executionIntentId: string;
+    marketId: string;
+    side: string;
+    scaledSize: string;
+  };
+  failedReason: string;
+  stacktrace?: string;
+  attemptsMade: number;
+  timestamp: number;
+  finishedOn: number;
+}
+
+export function StatsCards() {
+  const { status, resetTradingBasePnl } = useCopyBotStore();
+  const [showErrorsModal, setShowErrorsModal] = useState(false);
+  const [showFailedJobsModal, setShowFailedJobsModal] = useState(false);
+  const [errors, setErrors] = useState<SystemError[]>([]);
+  
+  // P/L time period state
+  const [pnlPeriod, setPnlPeriod] = useState<PnlPeriod>("all");
+  const [periodPnl, setPeriodPnl] = useState<{
+    realizedPnl: string;
+    unrealizedPnl: string;
+    totalPnl: string;
+  } | null>(null);
+  const [loadingPnl, setLoadingPnl] = useState(false);
+
+  // Fetch P/L when period changes
+  useEffect(() => {
+    const fetchPnlByPeriod = async () => {
+      setLoadingPnl(true);
+      try {
+        const res = await fetch(`${API_URL}/api/system/pnl-by-period?period=${pnlPeriod}`);
+        const data = await res.json();
+        if (data.success) {
+          setPeriodPnl(data.data);
+        }
+      } catch (error) {
+        console.error("Error fetching P/L by period:", error);
+      }
+      setLoadingPnl(false);
+    };
+    
+    fetchPnlByPeriod();
+    // Refresh every 30 seconds
+    const interval = setInterval(fetchPnlByPeriod, 30000);
+    return () => clearInterval(interval);
+  }, [pnlPeriod]);
+  const [failedJobs, setFailedJobs] = useState<FailedJob[]>([]);
+  const [loadingErrors, setLoadingErrors] = useState(false);
+  const [loadingFailedJobs, setLoadingFailedJobs] = useState(false);
+
+  const globalPnl = status?.globalPnl;
+  const totalPnl = parseFloat(globalPnl?.totalPnl || "0");
+  const realizedPnl = parseFloat(globalPnl?.realizedPnl || "0");
+  const unrealizedPnl = parseFloat(globalPnl?.unrealizedPnl || "0");
+
+  // In dry run mode, "starting" is the simulated account balance stored in backend settings.
+  const dryRunStartingBalance = status?.settings?.accountBalance ?? 100;
+
+  const formatPnl = (value: number) => {
+    const formatted = Math.abs(value).toFixed(2);
+    return value >= 0 ? `+$${formatted}` : `-$${formatted}`;
+  };
+
+  const getPnlColor = (value: number) => {
+    if (value > 0) return "text-emerald-400";
+    if (value < 0) return "text-red-400";
+    return "text-slate-400";
+  };
+
+  const fetchErrors = async () => {
+    setLoadingErrors(true);
+    try {
+      const res = await fetch(`${API_URL}/api/system/errors?limit=50`);
+      const data = await res.json();
+      if (data.success) {
+        setErrors(data.data);
+      }
+    } catch (error) {
+      console.error("Failed to fetch errors:", error);
+    } finally {
+      setLoadingErrors(false);
+    }
+  };
+
+  const fetchFailedJobs = async () => {
+    setLoadingFailedJobs(true);
+    try {
+      const res = await fetch(`${API_URL}/api/system/failed-jobs`);
+      const data = await res.json();
+      if (data.success) {
+        setFailedJobs(data.data);
+      }
+    } catch (error) {
+      console.error("Failed to fetch failed jobs:", error);
+    } finally {
+      setLoadingFailedJobs(false);
+    }
+  };
+
+  const retryJob = async (jobId: string) => {
+    try {
+      await fetch(`${API_URL}/api/system/failed-jobs/${jobId}/retry`, { method: "POST" });
+      fetchFailedJobs();
+    } catch (error) {
+      console.error("Failed to retry job:", error);
+    }
+  };
+
+  const removeJob = async (jobId: string) => {
+    try {
+      await fetch(`${API_URL}/api/system/failed-jobs/${jobId}`, { method: "DELETE" });
+      fetchFailedJobs();
+    } catch (error) {
+      console.error("Failed to remove job:", error);
+    }
+  };
+
+  const handleErrorsClick = () => {
+    setShowErrorsModal(true);
+    fetchErrors();
+  };
+
+  const handleFailedJobsClick = () => {
+    setShowFailedJobsModal(true);
+    fetchFailedJobs();
+  };
+
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+      {/* Wallet & Portfolio Overview */}
+      <div className={`bg-slate-900/50 backdrop-blur border rounded-xl p-4 ${
+        status?.settings?.dryRunMode ? "border-amber-600/50" : "border-indigo-700/50"
+      }`}>
+        <div className="flex items-center justify-between mb-1">
+          <span className="text-slate-400 text-sm font-medium">
+            {status?.settings?.dryRunMode ? "🧪 Dry Run" : "Portfolio"}
+          </span>
+          <button
+            onClick={() => {
+              if (confirm("Reset P/L tracking to zero? This starts fresh.")) {
+                resetTradingBasePnl();
+              }
+            }}
+            className="text-xs text-slate-500 hover:text-indigo-400 transition-colors"
+            title="Reset P/L tracking"
+          >
+            Reset
+          </button>
+        </div>
+        
+        {status?.settings?.dryRunMode ? (
+          // DRY RUN MODE - Show simulated wallet based on P/L
+          <>
+            {/* Dry Run Wallet = Starting Balance + Total P/L */}
+            <div className={`text-2xl font-bold ${totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+              ${(dryRunStartingBalance + totalPnl).toFixed(2)}
+            </div>
+            <div className="mt-1 text-xs space-y-0.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Starting:</span>
+                <span className="text-slate-400 font-mono">${dryRunStartingBalance.toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">P/L:</span>
+                <span className={`font-mono ${totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                  {totalPnl >= 0 ? "+" : ""}{totalPnl.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Invested:</span>
+                <span className="text-cyan-400 font-mono">
+                  ${parseFloat(globalPnl?.openPositionsCost || "0").toFixed(2)}
+                </span>
+              </div>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-700/50 text-xs">
+              <div className="text-amber-400/80 text-center">
+                Simulated trades only
+              </div>
+            </div>
+          </>
+        ) : (
+          // LIVE MODE - Show real wallet
+          <>
+            {/* Total Value = Wallet + Invested */}
+            <div className="text-2xl font-bold text-indigo-400">
+              ${((status?.positionSizing?.walletBalance ?? 0) + parseFloat(globalPnl?.openPositionsCost || "0")).toFixed(2)}
+            </div>
+            <div className="mt-1 text-xs space-y-0.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Wallet (USDC.e):</span>
+                <span className="text-emerald-400 font-mono">
+                  ${status?.positionSizing?.walletBalance?.toFixed(2) ?? "0.00"}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Invested:</span>
+                <span className="text-cyan-400 font-mono">
+                  ${parseFloat(globalPnl?.openPositionsCost || "0").toFixed(2)}
+                </span>
+              </div>
+            </div>
+            <div className="mt-2 pt-2 border-t border-slate-700/50 text-xs space-y-0.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Trade size:</span>
+                <span className="text-slate-300 font-mono">
+                  ${status?.positionSizing?.tradeAmount?.toFixed(2) ?? "2.00"} ({status?.positionSizing?.tradePercent ?? 2}%)
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Max/market:</span>
+                <span className="text-amber-400 font-mono">
+                  ${status?.positionSizing?.maxPerMarket?.toFixed(2) ?? "5.00"} ({status?.positionSizing?.maxMarketPercent ?? 5}%)
+                </span>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Total P/L with Time Selector */}
+      <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
+        <div className="flex items-center justify-between mb-1">
+          <span className="text-slate-400 text-sm font-medium">P/L</span>
+          <div className="flex gap-0.5">
+            {(["1d", "7d", "1m", "1y", "all"] as PnlPeriod[]).map((period) => (
+              <button
+                key={period}
+                onClick={() => setPnlPeriod(period)}
+                className={`px-1.5 py-0.5 text-[10px] rounded transition-colors ${
+                  pnlPeriod === period
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-500 hover:text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                {period === "1d" ? "1D" : period === "7d" ? "7D" : period === "1m" ? "1M" : period === "1y" ? "1Y" : "All"}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className={`text-2xl font-bold ${loadingPnl ? "text-slate-500" : getPnlColor(parseFloat(periodPnl?.totalPnl || String(totalPnl)))}`}>
+          {loadingPnl ? "..." : formatPnl(parseFloat(periodPnl?.totalPnl || String(totalPnl)))}
+        </div>
+        <div className="mt-2 flex gap-2 text-xs">
+          <span className={getPnlColor(parseFloat(periodPnl?.realizedPnl || String(realizedPnl)))}>
+            R: {formatPnl(parseFloat(periodPnl?.realizedPnl || String(realizedPnl)))}
+          </span>
+          <span className={getPnlColor(parseFloat(periodPnl?.unrealizedPnl || String(unrealizedPnl)))}>
+            U: {formatPnl(parseFloat(periodPnl?.unrealizedPnl || String(unrealizedPnl)))}
+          </span>
+        </div>
+      </div>
+
+      {/* Open Positions */}
+      <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
+        <div className="text-slate-400 text-sm font-medium mb-1">
+          Open Positions
+        </div>
+        <div className="text-2xl font-bold text-white">
+          {globalPnl?.openPositionsCount ?? 0}
+        </div>
+        <div className="mt-2 text-xs">
+          <div className="flex justify-between">
+            <span className="text-slate-500">Unrealized:</span>
+            <span className={getPnlColor(unrealizedPnl)}>
+              {formatPnl(unrealizedPnl)}
+            </span>
+          </div>
+          <div className="flex justify-between mt-0.5">
+            <span className="text-slate-500">Max positions:</span>
+            <span className="text-slate-400">
+              {status?.settings.maxOpenPositions ?? 100}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Total Trades */}
+      <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
+        <div className="text-slate-400 text-sm font-medium mb-1">
+          Total Trades
+        </div>
+        <div className="text-2xl font-bold text-white">
+          {globalPnl?.totalTradesCount ?? 0}
+        </div>
+        <div className="mt-2 text-xs text-slate-500">
+          Addresses: {globalPnl?.addressesCount ?? 0}
+        </div>
+      </div>
+
+      {/* Rate Limiter */}
+      <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
+        <div className="text-slate-400 text-sm font-medium mb-1">
+          API Usage (last 60s)
+        </div>
+        <div className="space-y-2">
+          {/* Read Rate */}
+          <div>
+            <div className="flex justify-between text-xs mb-1">
+              <span className="text-slate-500">Read</span>
+              <span className="text-slate-400 font-mono">
+                {status?.rateLimiterDetailed?.read?.callsLastMinute ?? 0}/
+                {status?.rateLimiterDetailed?.read?.limitPerMinute ?? 30}
+                <span className="text-slate-600 ml-1">calls/min</span>
+              </span>
+            </div>
+            <div className="h-2 bg-slate-700 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  ((status?.rateLimiterDetailed?.read?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.read?.limitPerMinute || 30)) > 0.8
+                    ? "bg-red-500"
+                    : ((status?.rateLimiterDetailed?.read?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.read?.limitPerMinute || 30)) > 0.5
+                    ? "bg-amber-500"
+                    : "bg-indigo-500"
+                }`}
+                style={{
+                  width: `${Math.min(100, ((status?.rateLimiterDetailed?.read?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.read?.limitPerMinute || 30)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+          {/* Trade Rate */}
+          <div>
+            <div className="flex justify-between text-xs mb-1">
+              <span className="text-slate-500">Trade</span>
+              <span className="text-slate-400 font-mono">
+                {status?.rateLimiterDetailed?.trade?.callsLastMinute ?? 0}/
+                {status?.rateLimiterDetailed?.trade?.limitPerMinute ?? 10}
+                <span className="text-slate-600 ml-1">calls/min</span>
+              </span>
+            </div>
+            <div className="h-2 bg-slate-700 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  ((status?.rateLimiterDetailed?.trade?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.trade?.limitPerMinute || 10)) > 0.8
+                    ? "bg-red-500"
+                    : ((status?.rateLimiterDetailed?.trade?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.trade?.limitPerMinute || 10)) > 0.5
+                    ? "bg-amber-500"
+                    : "bg-purple-500"
+                }`}
+                style={{
+                  width: `${Math.min(100, ((status?.rateLimiterDetailed?.trade?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.trade?.limitPerMinute || 10)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+        <div className="mt-2 flex gap-3 text-xs">
+          {status?.recentErrorsCount ? (
+            <button
+              onClick={handleErrorsClick}
+              className="text-red-400 hover:text-red-300 hover:underline cursor-pointer transition-colors"
+            >
+              {status.recentErrorsCount} errors →
+            </button>
+          ) : (
+            <span className="text-emerald-400">No errors</span>
+          )}
+          <button
+            onClick={handleFailedJobsClick}
+            className="text-amber-400 hover:text-amber-300 hover:underline cursor-pointer transition-colors"
+          >
+            Failed jobs →
+          </button>
+        </div>
+      </div>
+
+      {/* Errors Modal */}
+      {showErrorsModal && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-3xl w-full max-h-[80vh] overflow-hidden flex flex-col">
+            <div className="p-4 border-b border-slate-700 flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-white">
+                System Errors ({errors.length})
+              </h3>
+              <button
+                onClick={() => setShowErrorsModal(false)}
+                className="text-slate-400 hover:text-white transition-colors"
+              >
+                <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            
+            <div className="flex-1 overflow-auto p-4">
+              {loadingErrors ? (
+                <div className="flex items-center justify-center py-8">
+                  <div className="animate-spin w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full" />
+                </div>
+              ) : errors.length === 0 ? (
+                <div className="text-center text-slate-500 py-8">
+                  No errors found
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {errors.map((error) => (
+                    <div
+                      key={error.id}
+                      className={`p-3 rounded-lg border ${
+                        error.resolved
+                          ? "bg-slate-800/50 border-slate-700"
+                          : "bg-red-900/20 border-red-800/50"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 mb-1">
+                            <span
+                              className={`px-2 py-0.5 rounded text-xs font-medium ${
+                                error.severity === "error"
+                                  ? "bg-red-500/20 text-red-400"
+                                  : error.severity === "warning"
+                                  ? "bg-amber-500/20 text-amber-400"
+                                  : "bg-blue-500/20 text-blue-400"
+                              }`}
+                            >
+                              {error.severity.toUpperCase()}
+                            </span>
+                            <span className="text-xs text-slate-500">
+                              {error.source}
+                            </span>
+                            <span className="text-xs text-slate-600">
+                              {new Date(error.createdAt).toLocaleString()}
+                            </span>
+                          </div>
+                          <p className="text-sm text-white break-words">
+                            {error.message}
+                          </p>
+                          {error.stack && (
+                            <details className="mt-2">
+                              <summary className="text-xs text-slate-500 cursor-pointer hover:text-slate-400">
+                                Stack trace
+                              </summary>
+                              <pre className="mt-1 text-xs text-slate-500 overflow-x-auto whitespace-pre-wrap bg-slate-800 p-2 rounded">
+                                {error.stack}
+                              </pre>
+                            </details>
+                          )}
+                        </div>
+                        {error.resolved && (
+                          <span className="text-xs text-emerald-400 shrink-0">
+                            ✓ Resolved
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            
+            <div className="p-4 border-t border-slate-700 flex justify-between">
+              <button
+                onClick={async () => {
+                  if (confirm("Clear all errors? This cannot be undone.")) {
+                    try {
+                      await fetch(`${API_URL}/api/system/errors`, { method: "DELETE" });
+                      setErrors([]);
+                    } catch (error) {
+                      console.error("Failed to clear errors:", error);
+                    }
+                  }
+                }}
+                className="px-4 py-2 bg-red-600/20 hover:bg-red-600/30 text-red-400 rounded-lg transition-colors"
+              >
+                Clear All Errors
+              </button>
+              <button
+                onClick={() => setShowErrorsModal(false)}
+                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition-colors"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Failed Jobs Modal */}
+      {showFailedJobsModal && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-4xl w-full max-h-[80vh] overflow-hidden flex flex-col">
+            <div className="p-4 border-b border-slate-700 flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-white">
+                Failed Jobs ({failedJobs.length})
+              </h3>
+              <button
+                onClick={() => setShowFailedJobsModal(false)}
+                className="text-slate-400 hover:text-white transition-colors"
+              >
+                <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+            
+            <div className="flex-1 overflow-auto p-4">
+              {loadingFailedJobs ? (
+                <div className="flex items-center justify-center py-8">
+                  <div className="animate-spin w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full" />
+                </div>
+              ) : failedJobs.length === 0 ? (
+                <div className="text-center text-slate-500 py-8">
+                  No failed jobs
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {failedJobs.map((job) => (
+                    <div
+                      key={job.id}
+                      className="p-3 rounded-lg border bg-amber-900/20 border-amber-800/50"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 mb-1 flex-wrap">
+                            <span className="px-2 py-0.5 rounded text-xs font-medium bg-amber-500/20 text-amber-400">
+                              {job.data?.side || "UNKNOWN"}
+                            </span>
+                            <span className="text-xs text-slate-400 font-mono">
+                              {job.data?.scaledSize ? parseFloat(job.data.scaledSize).toFixed(4) : "?"} shares
+                            </span>
+                            <span className="text-xs text-slate-500">
+                              Attempts: {job.attemptsMade}
+                            </span>
+                            <span className="text-xs text-slate-600">
+                              {job.finishedOn ? new Date(job.finishedOn).toLocaleString() : ""}
+                            </span>
+                          </div>
+                          <p className="text-sm text-red-400 font-medium mb-1">
+                            {job.failedReason}
+                          </p>
+                          <p className="text-xs text-slate-500 font-mono truncate">
+                            Market: {job.data?.marketId?.substring(0, 20)}...
+                          </p>
+                          {job.stacktrace && (
+                            <details className="mt-2">
+                              <summary className="text-xs text-slate-500 cursor-pointer hover:text-slate-400">
+                                Stack trace
+                              </summary>
+                              <pre className="mt-1 text-xs text-slate-500 overflow-x-auto whitespace-pre-wrap bg-slate-800 p-2 rounded max-h-32">
+                                {job.stacktrace}
+                              </pre>
+                            </details>
+                          )}
+                        </div>
+                        <div className="flex gap-2 shrink-0">
+                          <button
+                            onClick={() => retryJob(job.id)}
+                            className="px-2 py-1 text-xs bg-indigo-600 hover:bg-indigo-500 text-white rounded transition-colors"
+                          >
+                            Retry
+                          </button>
+                          <button
+                            onClick={() => removeJob(job.id)}
+                            className="px-2 py-1 text-xs bg-slate-700 hover:bg-slate-600 text-slate-300 rounded transition-colors"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            
+            <div className="p-4 border-t border-slate-700 flex justify-between">
+              <button
+                onClick={async () => {
+                  if (confirm("Clear all failed jobs? This cannot be undone.")) {
+                    try {
+                      await fetch(`${API_URL}/api/system/failed-jobs`, { method: "DELETE" });
+                      setFailedJobs([]);
+                    } catch (error) {
+                      console.error("Failed to clear failed jobs:", error);
+                    }
+                  }
+                }}
+                className="px-4 py-2 bg-red-600/20 hover:bg-red-600/30 text-red-400 rounded-lg transition-colors"
+              >
+                Clear All Failed Jobs
+              </button>
+              <button
+                onClick={() => setShowFailedJobsModal(false)}
+                className="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition-colors"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
