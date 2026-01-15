@@ -14,6 +14,9 @@ node_modules
 
 # misc
 .DS_Store
+.npmrc
+npm-debug.log
+npm-debug.log.*
 
 # IDE
 .vscode
