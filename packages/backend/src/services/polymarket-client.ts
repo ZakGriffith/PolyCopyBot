@@ -862,6 +862,35 @@ export class PolymarketClient {
       // Market orders use Fill-or-Kill: either 100% fills or 0% fills
       // We execute at the CURRENT market price, not the whale's price
       
+      // Simulate realistic API latency for live trading
+      // Based on typical Polymarket API behavior:
+      // - Normal: 200-400ms (network + order matching)
+      // - Busy: 500-1000ms (queue delays)
+      // - Spike: 1-2s (rare, high load)
+      const simulateLatency = async (): Promise<number> => {
+        const rand = Math.random();
+        let latencyMs: number;
+        
+        if (rand < 0.70) {
+          // 70% normal: 200-400ms
+          latencyMs = 200 + Math.random() * 200;
+        } else if (rand < 0.90) {
+          // 20% busy: 400-800ms
+          latencyMs = 400 + Math.random() * 400;
+        } else if (rand < 0.98) {
+          // 8% slow: 800-1500ms
+          latencyMs = 800 + Math.random() * 700;
+        } else {
+          // 2% spike: 1500-2500ms
+          latencyMs = 1500 + Math.random() * 1000;
+        }
+        
+        await new Promise(resolve => setTimeout(resolve, latencyMs));
+        return Math.round(latencyMs);
+      };
+      
+      const startTime = Date.now();
+      
       // Get current market price (this is the price we'll execute at)
       const currentPrice = await this.getPrice(
         params.tokenId,
@@ -892,6 +921,10 @@ export class PolymarketClient {
         ? (priceDiff > 0 ? "WORSE (paying more)" : priceDiff < 0 ? "BETTER (paying less)" : "SAME")
         : (priceDiff > 0 ? "BETTER (selling higher)" : priceDiff < 0 ? "WORSE (selling lower)" : "SAME");
 
+      // Simulate order execution latency
+      const simulatedLatencyMs = await simulateLatency();
+      const totalLatencyMs = Date.now() - startTime;
+
       console.log("[PolymarketClient] DRY RUN - Market Order (FOK):", {
         side: params.side,
         size: params.size,
@@ -900,6 +933,8 @@ export class PolymarketClient {
         priceDifference: `${priceDiff >= 0 ? "+" : ""}$${priceDiff.toFixed(4)} (${priceDiffPct >= 0 ? "+" : ""}${priceDiffPct.toFixed(2)}%)`,
         priceDirection,
         isUnfavorable,
+        simulatedLatencyMs,
+        totalLatencyMs,
       });
       
       // FOK market orders always fill at current market price (assuming liquidity)
