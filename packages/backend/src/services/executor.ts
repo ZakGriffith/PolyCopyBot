@@ -1335,6 +1335,59 @@ export class ExecutorService {
       
       console.log(`[Executor] Created/updated position: ${marketQuestion} - ${outcomeName || 'Unknown'} (${tradeSize.toFixed(2)} shares)`);
     }
+
+    // After any BUY, update max invested high water mark for this wallet
+    if (data.side === "BUY") {
+      await this.updateMaxInvestedAmount(data.watchedAddressId);
+    }
+  }
+
+  /**
+   * Update the max invested high water mark for a watched address
+   * Called after BUY trades to track peak capital usage
+   */
+  private async updateMaxInvestedAmount(watchedAddressId: string): Promise<void> {
+    try {
+      // Calculate current total invested (sum of open position costs)
+      const result = await db
+        .select({
+          totalInvested: sql<string>`COALESCE(SUM(${positions.totalCost}::numeric), 0)`,
+        })
+        .from(positions)
+        .where(
+          and(
+            eq(positions.watchedAddressId, watchedAddressId),
+            eq(positions.isOpen, true)
+          )
+        );
+
+      const currentInvested = parseFloat(result[0]?.totalInvested || "0");
+
+      // Get current max
+      const address = await db
+        .select({ maxInvested: watchedAddresses.maxInvestedAmount })
+        .from(watchedAddresses)
+        .where(eq(watchedAddresses.id, watchedAddressId))
+        .limit(1);
+
+      const currentMax = parseFloat(address[0]?.maxInvested || "0");
+
+      // Update if current exceeds max
+      if (currentInvested > currentMax) {
+        await db
+          .update(watchedAddresses)
+          .set({
+            maxInvestedAmount: currentInvested.toFixed(8),
+            updatedAt: new Date(),
+          })
+          .where(eq(watchedAddresses.id, watchedAddressId));
+
+        console.log(`[Executor] Updated max invested for wallet: $${currentMax.toFixed(2)} → $${currentInvested.toFixed(2)}`);
+      }
+    } catch (error) {
+      // Non-critical, just log and continue
+      console.warn("[Executor] Failed to update max invested amount:", error);
+    }
   }
 
   /**

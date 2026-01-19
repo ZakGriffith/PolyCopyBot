@@ -379,6 +379,9 @@ function AddressRow({
           <div className="text-xs text-slate-400 mt-1">
             {address.stats?.totalTradesCount ?? 0} trades •{" "}
             {address.stats?.openPositionsCount ?? 0} positions
+            {address.maxInvestedAmount && parseFloat(address.maxInvestedAmount) > 0 && (
+              <> • <span className="text-cyan-400" title="Maximum capital invested at one time">Max: ${parseFloat(address.maxInvestedAmount).toFixed(2)}</span></>
+            )}
           </div>
         </div>
 
@@ -440,6 +443,18 @@ function AddressRow({
             </div>
             <div className="text-[11px] text-slate-500 mt-1 leading-snug">
               If the price moves against us beyond this threshold, we skip the BUY (SELL/REDEEM ignore this).
+            </div>
+
+            <div className="mt-3 pt-3 border-t border-slate-700/30">
+              <div className="text-sm text-slate-200 flex items-center justify-between">
+                <span title="Maximum capital invested at one time for this wallet">Max invested at once</span>
+                <span className="font-mono text-cyan-400">
+                  ${parseFloat(address.maxInvestedAmount || "0").toFixed(2)}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 mt-1 leading-snug">
+                Peak capital used by this wallet (high water mark). Helps estimate how much your execution address needs.
+              </div>
             </div>
           </div>
         </div>

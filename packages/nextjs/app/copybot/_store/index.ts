@@ -12,6 +12,7 @@ export interface WatchedAddress {
   percentScale: string;
   mirrorWhaleUsdPercentOverride?: string | null;
   priceDeviationThreshold: string;
+  maxInvestedAmount?: string | null;
   lastObservedTradeId: string | null;
   lastObservedAt: string | null;
   createdAt: string;

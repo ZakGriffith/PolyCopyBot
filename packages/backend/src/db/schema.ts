@@ -35,6 +35,8 @@ export const watchedAddresses = pgTable(
     priceDeviationThreshold: decimal("price_deviation_threshold", { precision: 5, scale: 2 })
       .notNull()
       .default("7.00"),
+    // High water mark: max invested at any one time (sum of open position costs)
+    maxInvestedAmount: decimal("max_invested_amount", { precision: 18, scale: 8 }).default("0"),
     lastObservedTradeId: varchar("last_observed_trade_id", { length: 255 }),
     lastObservedAt: timestamp("last_observed_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
