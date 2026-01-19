@@ -302,25 +302,35 @@ export function GlobalTradingSettingsCard() {
               </button>
             </div>
 
-            <div className="mt-4 flex items-center justify-between">
-              <div>
-                <div className="text-slate-200 text-sm font-medium">Trade Execution Mode</div>
-                <div className="text-xs text-slate-500">
-                  {tradeExecutionMode === "LIMIT" 
-                    ? "LIMIT: Fetch price first, place at that price" 
-                    : "MARKET: True market order (may have slippage)"}
-                </div>
+            <div className="mt-4">
+              <div className="text-slate-200 text-sm font-medium mb-2">Trade Execution Mode</div>
+              <div className="flex rounded-lg overflow-hidden border border-slate-600">
+                <button
+                  onClick={() => setTradeExecutionMode("LIMIT")}
+                  className={`flex-1 px-3 py-2 text-xs font-semibold transition-colors ${
+                    tradeExecutionMode === "LIMIT"
+                      ? "bg-violet-600 text-white"
+                      : "bg-slate-800 text-slate-400 hover:bg-slate-700"
+                  }`}
+                >
+                  LIMIT
+                </button>
+                <button
+                  onClick={() => setTradeExecutionMode("MARKET")}
+                  className={`flex-1 px-3 py-2 text-xs font-semibold transition-colors ${
+                    tradeExecutionMode === "MARKET"
+                      ? "bg-orange-500 text-white"
+                      : "bg-slate-800 text-slate-400 hover:bg-slate-700"
+                  }`}
+                >
+                  MARKET
+                </button>
               </div>
-              <button
-                onClick={() => setTradeExecutionMode(v => v === "LIMIT" ? "MARKET" : "LIMIT")}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  tradeExecutionMode === "MARKET" 
-                    ? "bg-orange-500 text-white" 
-                    : "bg-slate-600 text-slate-200"
-                }`}
-              >
-                {tradeExecutionMode}
-              </button>
+              <div className="text-xs text-slate-500 mt-1.5">
+                {tradeExecutionMode === "LIMIT" 
+                  ? "Fetches price first, places order at that price (more predictable)" 
+                  : "True market order - SDK finds best price (may have slippage)"}
+              </div>
             </div>
 
             <div className="mt-3">

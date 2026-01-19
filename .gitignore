@@ -18,6 +18,14 @@ node_modules
 npm-debug.log
 npm-debug.log.*
 
+# environment files
+.env
+.env.*
+*.env
+packages/backend/.env
+packages/nextjs/.env
+packages/nextjs/.env.local
+
 # IDE
 .vscode
 .idea
