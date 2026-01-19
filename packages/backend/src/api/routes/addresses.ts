@@ -68,8 +68,9 @@ app.get("/performance-comparison", async (c) => {
     const { getPolymarketClient } = await import("../../services/polymarket-client.js");
     const polymarket = getPolymarketClient();
     
-    // Only get ACTIVE addresses (not removed ones)
-    const addresses = await system.getWatchedAddresses(false);
+    // Only get ACTIVE addresses (not removed ones) that are NOT paused
+    const allAddresses = await system.getWatchedAddresses(false);
+    const addresses = allAddresses.filter(addr => addr.executionEnabled !== false);
     
     const comparisons = await Promise.all(addresses.map(async (addr) => {
       // Get COUNTS first (for accurate totals)

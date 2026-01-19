@@ -37,8 +37,11 @@ interface ExecutedTrade {
   status: string;
   executionLatencyMs: number | null;
   signalLatencyMs?: number | null;
+  totalDelayMs?: number | null;
+  whaleTradeAt?: string | null;
   executedAt: string | null;
   createdAt: string;
+  source?: "stream" | "poll";
   watchedAddress?: {
     id: string;
     address: string;
@@ -174,114 +177,129 @@ export default function TradesPage() {
                     <th className="px-4 py-3 text-left">Time</th>
                     <th className="px-4 py-3 text-left">Source</th>
                     <th className="px-4 py-3 text-left">Market</th>
-                    <th className="px-4 py-3 text-left">Trigger</th>
                     <th className="px-4 py-3 text-center">Side</th>
                     <th className="px-4 py-3 text-right">Size</th>
-                    <th className="px-4 py-3 text-right">Price</th>
-                    <th className="px-4 py-3 text-right">Slippage</th>
-                    <th className="px-4 py-3 text-right">Latency</th>
-                    <th className="px-4 py-3 text-right">Signal→Fill</th>
+                    <th className="px-4 py-3 text-right">Whale Price</th>
+                    <th className="px-4 py-3 text-right">Our Price</th>
+                    <th className="px-4 py-3 text-right">Difference</th>
+                    <th className="px-4 py-3 text-right">Total Delay</th>
+                    <th className="px-4 py-3 text-right">Exec Latency</th>
                     <th className="px-4 py-3 text-center">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-700/50">
-                  {trades.map((trade) => (
-                    <tr key={trade.id} className="hover:bg-slate-800/30">
-                      <td className="px-4 py-3 text-slate-400 whitespace-nowrap">
-                        {trade.executedAt
-                          ? new Date(trade.executedAt).toLocaleString()
-                          : "—"}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="text-slate-300 font-mono text-xs">
-                          {trade.watchedAddress?.label ||
-                            (trade.watchedAddress?.address
-                              ? `${trade.watchedAddress.address.slice(0, 6)}...${trade.watchedAddress.address.slice(-4)}`
-                              : "—")}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="max-w-[250px] truncate text-white">
-                          {trade.market?.marketQuestion || trade.marketId}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          {trade.market?.outcomeName || "—"}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        {trade.observedTradeId ? (
-                          <Link
-                            href={`/copybot/observed/${trade.observedTradeId}`}
-                            className="text-indigo-400 hover:text-indigo-300 hover:underline text-sm"
-                          >
-                            View signal
-                          </Link>
-                        ) : (
-                          <span className="text-slate-500">—</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <span
-                          className={`px-2 py-0.5 rounded text-xs font-medium ${
-                            trade.side === "BUY"
-                              ? "bg-emerald-500/20 text-emerald-400"
-                              : trade.side === "SELL"
-                              ? "bg-red-500/20 text-red-400"
-                              : "bg-purple-500/20 text-purple-400"
-                          }`}
-                        >
-                          {trade.side}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right text-white font-mono">
-                        {parseFloat(
-                          trade.executedSize || trade.requestedSize
-                        ).toFixed(4)}
-                      </td>
-                      <td className="px-4 py-3 text-right text-white font-mono">
-                        $
-                        {parseFloat(
-                          trade.executedPrice || trade.requestedPrice
-                        ).toFixed(4)}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {trade.slippage ? (
+                  {trades.map((trade) => {
+                    const whalePrice = parseFloat(trade.requestedPrice);
+                    const ourPrice = parseFloat(trade.executedPrice || trade.requestedPrice);
+                    const priceDiff = ourPrice - whalePrice;
+                    const priceDiffPct = whalePrice > 0 ? (priceDiff / whalePrice) * 100 : 0;
+                    
+                    // For BUY: positive diff = WORSE (paid more), negative = BETTER
+                    // For SELL: positive diff = BETTER (sold higher), negative = WORSE
+                    const isBuy = trade.side === "BUY";
+                    const isWorse = isBuy ? priceDiff > 0 : priceDiff < 0;
+                    const isSame = Math.abs(priceDiff) < 0.0001;
+                    
+                    return (
+                      <tr key={trade.id} className="hover:bg-slate-800/30">
+                        <td className="px-4 py-3 text-slate-400 whitespace-nowrap">
+                          {trade.executedAt
+                            ? new Date(trade.executedAt).toLocaleString()
+                            : "—"}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="text-slate-300 font-mono text-xs">
+                            {trade.watchedAddress?.label ||
+                              (trade.watchedAddress?.address
+                                ? `${trade.watchedAddress.address.slice(0, 6)}...${trade.watchedAddress.address.slice(-4)}`
+                                : "—")}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="max-w-[200px] truncate text-white">
+                            {trade.market?.marketQuestion || trade.marketId}
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {trade.market?.outcomeName || "—"}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-center">
                           <span
-                            className={`font-mono ${
-                              parseFloat(trade.slippage) > 1
-                                ? "text-red-400"
-                                : "text-slate-400"
+                            className={`px-2 py-0.5 rounded text-xs font-medium ${
+                              trade.side === "BUY"
+                                ? "bg-emerald-500/20 text-emerald-400"
+                                : trade.side === "SELL"
+                                ? "bg-red-500/20 text-red-400"
+                                : "bg-purple-500/20 text-purple-400"
                             }`}
                           >
-                            {parseFloat(trade.slippage).toFixed(2)}%
+                            {trade.side}
                           </span>
-                        ) : (
-                          <span className="text-slate-500">—</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right text-slate-400 font-mono">
-                        {trade.executionLatencyMs
-                          ? `${trade.executionLatencyMs}ms`
-                          : "—"}
-                      </td>
-                      <td className="px-4 py-3 text-right text-slate-400 font-mono">
-                        {trade.signalLatencyMs != null ? `${trade.signalLatencyMs}ms` : "—"}
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <span
-                          className={`px-2 py-0.5 rounded text-xs ${
-                            trade.status === "filled"
-                              ? "bg-emerald-500/20 text-emerald-400"
-                              : trade.status === "partial"
-                              ? "bg-amber-500/20 text-amber-400"
-                              : "bg-red-500/20 text-red-400"
-                          }`}
-                        >
-                          {trade.status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="px-4 py-3 text-right text-white font-mono">
+                          {parseFloat(
+                            trade.executedSize || trade.requestedSize
+                          ).toFixed(2)}
+                        </td>
+                        <td className="px-4 py-3 text-right text-slate-400 font-mono">
+                          ${whalePrice.toFixed(4)}
+                        </td>
+                        <td className="px-4 py-3 text-right text-white font-mono">
+                          ${ourPrice.toFixed(4)}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className={`font-mono text-sm ${
+                            isSame ? "text-slate-400" : isWorse ? "text-red-400" : "text-emerald-400"
+                          }`}>
+                            {priceDiff >= 0 ? "+" : ""}{priceDiff.toFixed(4)}
+                          </div>
+                          <div className={`text-xs ${
+                            isSame ? "text-slate-500" : isWorse ? "text-red-400/70" : "text-emerald-400/70"
+                          }`}>
+                            {isSame ? "SAME" : isWorse ? (
+                              isBuy ? `↑${Math.abs(priceDiffPct).toFixed(1)}% WORSE` : `↓${Math.abs(priceDiffPct).toFixed(1)}% WORSE`
+                            ) : (
+                              isBuy ? `↓${Math.abs(priceDiffPct).toFixed(1)}% BETTER` : `↑${Math.abs(priceDiffPct).toFixed(1)}% BETTER`
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono">
+                          {trade.totalDelayMs != null ? (
+                            <span className={
+                              trade.totalDelayMs > 30000 ? "text-red-400" :
+                              trade.totalDelayMs > 10000 ? "text-amber-400" :
+                              "text-emerald-400"
+                            }>
+                              {trade.totalDelayMs >= 1000 
+                                ? `${(trade.totalDelayMs / 1000).toFixed(1)}s`
+                                : `${trade.totalDelayMs}ms`
+                              }
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right text-slate-400 font-mono">
+                          {trade.executionLatencyMs
+                            ? `${trade.executionLatencyMs}ms`
+                            : "—"}
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded text-xs ${
+                              trade.status === "filled"
+                                ? "bg-emerald-500/20 text-emerald-400"
+                                : trade.status === "partial"
+                                ? "bg-amber-500/20 text-amber-400"
+                                : "bg-red-500/20 text-red-400"
+                            }`}
+                          >
+                            {trade.status}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

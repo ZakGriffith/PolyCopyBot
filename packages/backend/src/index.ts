@@ -5,6 +5,7 @@ import { getWatcherService } from "./services/watcher.js";
 import { getExecutorService } from "./services/executor.js";
 import { getSystemService } from "./services/system.js";
 import { getRedeemerService } from "./services/redeemer.js";
+import { getTradeStreamService } from "./services/trade-stream.js";
 
 async function main() {
   console.log("🚀 Starting Polymarket Copy Trading Bot...");
@@ -26,6 +27,10 @@ async function main() {
   // Start the auto-redemption service
   const redeemer = getRedeemerService();
   await redeemer.start();
+
+  // Start the realtime trade stream (optional)
+  const tradeStream = getTradeStreamService();
+  await tradeStream.start();
 
   // Start the HTTP server
   serve(
@@ -49,6 +54,7 @@ async function main() {
     await watcher.stop();
     await executor.stop();
     await redeemer.stop();
+    await tradeStream.stop();
 
     console.log("👋 Goodbye!");
     process.exit(0);

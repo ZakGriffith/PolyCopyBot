@@ -684,17 +684,26 @@ function ExecutedTradesTable({ trades }: { trades: ExecutedTrade[] }) {
                 ${(parseFloat(trade.executedSize || trade.requestedSize) * parseFloat(trade.executedPrice || trade.requestedPrice)).toFixed(2)}
               </td>
               <td className="px-2 py-2 text-right">
-                {(trade.side === "SELL" || trade.side === "REDEEM") && trade.realizedPnl ? (
-                  <span
-                    className={`font-mono text-xs font-semibold ${
-                      parseFloat(trade.realizedPnl) >= 0
-                        ? "text-emerald-400"
-                        : "text-red-400"
-                    }`}
-                  >
-                    {parseFloat(trade.realizedPnl) >= 0 ? "+" : ""}
-                    ${parseFloat(trade.realizedPnl).toFixed(2)}
-                  </span>
+                {(trade.side === "SELL" || trade.side === "REDEEM") &&
+                trade.realizedPnl !== null &&
+                trade.realizedPnl !== undefined ? (
+                  <div className="flex flex-col items-end gap-0.5">
+                    <span
+                      className={`font-mono text-xs font-semibold ${
+                        parseFloat(trade.realizedPnl) >= 0
+                          ? "text-emerald-400"
+                          : "text-red-400"
+                      }`}
+                    >
+                      {parseFloat(trade.realizedPnl) >= 0 ? "+" : ""}
+                      ${parseFloat(trade.realizedPnl).toFixed(2)}
+                    </span>
+                    {trade.position?.averageEntryPrice ? (
+                      <span className="text-[11px] text-slate-500">
+                        entry ${parseFloat(trade.position.averageEntryPrice).toFixed(2)}
+                      </span>
+                    ) : null}
+                  </div>
                 ) : (
                   <span className="text-slate-500 text-xs">—</span>
                 )}
@@ -776,6 +785,7 @@ function SkippedTradesTable({ trades }: { trades: SkippedTrade[] }) {
             <th className="px-4 py-3 text-center">Side</th>
             <th className="px-4 py-3 text-right">Size</th>
             <th className="px-4 py-3 text-left">Reason</th>
+            <th className="px-4 py-3 text-right">Attempt Delay</th>
             <th className="px-4 py-3 text-right">Price Deviation</th>
           </tr>
         </thead>
@@ -797,9 +807,21 @@ function SkippedTradesTable({ trades }: { trades: SkippedTrade[] }) {
                 </a>
               </td>
               <td className="px-4 py-3">
-                <div className="max-w-[250px] truncate text-white">
-                  {trade.observedTrade?.marketQuestion || trade.observedTrade?.marketId || "—"}
-                </div>
+                {trade.observedTrade?.marketSlug ? (
+                  <a
+                    href={`https://polymarket.com/event/${getEventSlug(trade.observedTrade.marketSlug)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block max-w-[250px] truncate text-indigo-400 hover:text-indigo-300 hover:underline transition-colors"
+                    title={trade.observedTrade?.marketQuestion || trade.observedTrade?.marketId}
+                  >
+                    {trade.observedTrade?.marketQuestion || trade.observedTrade?.marketId}
+                  </a>
+                ) : (
+                  <div className="max-w-[250px] truncate text-white">
+                    {trade.observedTrade?.marketQuestion || trade.observedTrade?.marketId || "—"}
+                  </div>
+                )}
               </td>
               <td className="px-4 py-3">
                 <span className="font-medium whitespace-nowrap text-white">
@@ -826,6 +848,22 @@ function SkippedTradesTable({ trades }: { trades: SkippedTrade[] }) {
                 <span className={`text-xs ${getReasonColor(trade.reason)}`}>
                   {trade.reason.replace(/_/g, " ")}
                 </span>
+              </td>
+              <td className="px-4 py-3 text-right font-mono">
+                {trade.attemptDelayMs != null ? (
+                  <span className={
+                    trade.attemptDelayMs > 30000 ? "text-red-400" :
+                    trade.attemptDelayMs > 10000 ? "text-amber-400" :
+                    "text-emerald-400"
+                  }>
+                    {trade.attemptDelayMs >= 1000 
+                      ? `${(trade.attemptDelayMs / 1000).toFixed(1)}s`
+                      : `${trade.attemptDelayMs}ms`
+                    }
+                  </span>
+                ) : (
+                  <span className="text-slate-500">—</span>
+                )}
               </td>
               <td className="px-4 py-3 text-right">
                 {trade.priceDeviation ? (

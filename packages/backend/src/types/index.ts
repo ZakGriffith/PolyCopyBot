@@ -32,6 +32,7 @@ export const SkipReason = z.enum([
   "EXECUTION_DISABLED",
   "KILL_SWITCH_ACTIVE",
   // Watcher-side policy filters (trades observed but never enqueued)
+  "EXISTING_POSITION_AT_START",
   "BUY_DISABLED",
   "POLICY_FILTERED",
   "NO_POSITION_TO_SELL",
@@ -45,6 +46,8 @@ export const SkipReason = z.enum([
   "VALIDATION_ERROR",
   "MARKET_BLOCKED",
   "TRADE_TOO_OLD",
+  // Watcher detected trade too late (age exceeded threshold at observation time)
+  "OBSERVED_TOO_LATE",
 ]);
 export type SkipReason = z.infer<typeof SkipReason>;
 
@@ -230,6 +233,11 @@ export const TradeFilterSchema = z.object({
     .union([z.literal("true"), z.literal("false"), z.boolean()])
     .optional()
     .transform((v) => (v === undefined ? true : v === true || v === "true")),
+  // When true, only return trades observed via the realtime stream.
+  streamOnly: z
+    .union([z.literal("true"), z.literal("false"), z.boolean()])
+    .optional()
+    .transform((v) => (v === true || v === "true")),
 });
 export type TradeFilter = z.infer<typeof TradeFilterSchema>;
 
@@ -459,6 +467,8 @@ export interface ExecuteTradeJob {
   side: TradeSide;
   scaledSize: string;
   sourcePrice: string;
+  // Optional execution price override (set by executor validation logic).
+  executionPrice?: string;
   // Market metadata from observed trade (fallback for position creation)
   marketSlug?: string;
   marketQuestion?: string;

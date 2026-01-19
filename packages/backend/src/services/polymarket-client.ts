@@ -149,8 +149,9 @@ export class PolymarketClient {
     
     const wallet = new Wallet(config.wallet.privateKey);
     
-    // For standard wallets (MetaMask, Rabby), use EOA signature
-    // Don't use funderAddress - let SDK use defaults
+    // For standard wallets (MetaMask, Rabby), use EOA signature.
+    // If a proxy wallet is configured, pass it as funderAddress so the CLOB
+    // uses the wallet that actually holds positions.
     this.clobClient = new ClobClient(
       config.polymarket.apiUrl, // "https://clob.polymarket.com"
       137, // Polygon chain ID
@@ -161,13 +162,17 @@ export class PolymarketClient {
         passphrase: config.polymarket.apiPassphrase,
       },
       0, // EOA signature type
-      undefined, // No funderAddress - SDK will determine from API
+      config.wallet.proxyAddress || undefined, // Use proxy wallet if configured
       undefined, // geoBlockToken
       true, // useServerTime
     );
     
     console.log(`[PolymarketClient] ClobClient initialized for wallet ${wallet.address}`);
-    console.log(`[PolymarketClient] Using pure EOA mode - no funderAddress`);
+    if (config.wallet.proxyAddress) {
+      console.log(`[PolymarketClient] Using proxy wallet as funderAddress: ${config.wallet.proxyAddress}`);
+    } else {
+      console.log(`[PolymarketClient] Using pure EOA mode - no funderAddress`);
+    }
     return this.clobClient;
   }
 
@@ -851,17 +856,60 @@ export class PolymarketClient {
     const settings = await getSystemService().getSettings();
     
     if (settings.dryRunMode && !params.forceLive) {
-      // Simulate real-world latency (3 seconds) to test price movement
-      const DRY_RUN_LATENCY_MS = 3000;
-      console.log(`[PolymarketClient] DRY RUN - Simulating ${DRY_RUN_LATENCY_MS}ms execution latency...`);
-      await new Promise(resolve => setTimeout(resolve, DRY_RUN_LATENCY_MS));
+      // =========================================================================
+      // MARKET ORDER (FOK) DRY-RUN SIMULATION
+      // =========================================================================
+      // Market orders use Fill-or-Kill: either 100% fills or 0% fills
+      // We execute at the CURRENT market price, not the whale's price
       
-      console.log("[PolymarketClient] DRY RUN - Would place order:", params);
+      // Get current market price (this is the price we'll execute at)
+      const currentPrice = await this.getPrice(
+        params.tokenId,
+        params.side.toLowerCase() as "buy" | "sell"
+      );
+      
+      if (!currentPrice) {
+        console.error("[PolymarketClient] DRY RUN - Could not fetch market price for FOK order");
+        return {
+          orderId: `dry-run-${Date.now()}`,
+          status: "failed",
+          filledSize: "0",
+          avgPrice: undefined,
+        };
+      }
+
+      const whalePriceNum = parseFloat(params.price || currentPrice);
+      const marketPriceNum = parseFloat(currentPrice);
+      const isBuy = params.side.toUpperCase() === "BUY";
+      
+      // Calculate price difference from whale's trade
+      const priceDiff = marketPriceNum - whalePriceNum;
+      const priceDiffPct = whalePriceNum > 0 ? (priceDiff / whalePriceNum) * 100 : 0;
+      
+      // Determine if price moved against us
+      const isUnfavorable = isBuy ? priceDiff > 0 : priceDiff < 0;
+      const priceDirection = isBuy 
+        ? (priceDiff > 0 ? "WORSE (paying more)" : priceDiff < 0 ? "BETTER (paying less)" : "SAME")
+        : (priceDiff > 0 ? "BETTER (selling higher)" : priceDiff < 0 ? "WORSE (selling lower)" : "SAME");
+
+      console.log("[PolymarketClient] DRY RUN - Market Order (FOK):", {
+        side: params.side,
+        size: params.size,
+        whalePrice: `$${whalePriceNum.toFixed(4)}`,
+        currentMarketPrice: `$${marketPriceNum.toFixed(4)}`,
+        priceDifference: `${priceDiff >= 0 ? "+" : ""}$${priceDiff.toFixed(4)} (${priceDiffPct >= 0 ? "+" : ""}${priceDiffPct.toFixed(2)}%)`,
+        priceDirection,
+        isUnfavorable,
+      });
+      
+      // FOK market orders always fill at current market price (assuming liquidity)
+      // In real trading, FOK only fails if there's not enough liquidity
+      // For simulation, we assume there's always liquidity for small orders
       return {
         orderId: `dry-run-${Date.now()}`,
         status: "simulated",
-        filledSize: params.size,
-        avgPrice: params.price || "0.5",
+        filledSize: params.size, // FOK = 100% fill or nothing
+        avgPrice: currentPrice,  // We execute at current market price
       };
     }
 
@@ -917,11 +965,17 @@ export class PolymarketClient {
 
       if (httpStatus !== undefined && httpStatus >= 400) {
         // Surface the real error instead of treating it like an executed trade.
+        const errorPayload =
+          payload ??
+          result?.error ??
+          result?.data?.error ??
+          result?.response?.data ??
+          result;
         const detail = {
           order: { tokenId: params.tokenId, side: params.side, size: params.size, price: params.price },
           httpStatus,
           statusText: result?.statusText,
-          payload,
+          error: errorPayload,
           // include a small slice of the raw wrapper for debugging
           wrapperKeys: result && typeof result === "object" ? Object.keys(result) : undefined,
         };
@@ -1129,6 +1183,17 @@ export class PolymarketClient {
     this.priceCache.clear();
     this.marketCache.clear();
     this.gammaMarketCache.clear();
+  }
+
+  /**
+   * Update price cache from realtime stream events.
+   */
+  updatePriceCache(tokenId: string, price: string, side: "buy" | "sell" | "mid" = "mid"): void {
+    const cacheKey = `${tokenId}-${side === "mid" ? "buy" : side}`;
+    this.priceCache.set(cacheKey, {
+      data: price,
+      expiresAt: Date.now() + config.polling.priceCacheTtlMs,
+    });
   }
 
   private getReadHeaders(): Record<string, string> {

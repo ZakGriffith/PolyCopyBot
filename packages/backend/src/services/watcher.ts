@@ -43,8 +43,11 @@ export class WatcherService {
   private client = getPolymarketClient();
   private executionQueue: Queue;
   private isRunning = false;
+  private startedAt: Date | null = null;
   private pollInterval: NodeJS.Timeout | null = null;
   private lastPollTime: Map<string, number> = new Map();
+  private initialPositionsByAddress: Map<string, Set<string>> = new Map();
+  private initialPositionsLoaded = false;
 
   constructor() {
     this.executionQueue = new Queue("execution", {
@@ -61,6 +64,17 @@ export class WatcherService {
         removeOnFail: 1000,
       },
     });
+  }
+
+  /**
+   * Get watcher status including uptime
+   */
+  getStatus(): { isRunning: boolean; startedAt: string | null; uptimeMs: number | null } {
+    return {
+      isRunning: this.isRunning,
+      startedAt: this.startedAt?.toISOString() ?? null,
+      uptimeMs: this.startedAt ? Date.now() - this.startedAt.getTime() : null,
+    };
   }
 
   /**
@@ -92,6 +106,10 @@ export class WatcherService {
     console.log("[Watcher] Queue reinitialized");
     
     this.isRunning = true;
+    this.startedAt = new Date();
+
+    // Snapshot existing positions so we skip trades on them at startup.
+    await this.loadInitialPositionsSnapshot();
 
     // Initial poll
     await this.pollAllAddresses();
@@ -104,6 +122,65 @@ export class WatcherService {
 
     console.log(
       `[Watcher] Started, polling every ${config.polling.intervalMs}ms`
+    );
+  }
+
+  /**
+   * Snapshot existing positions for each watched address at startup.
+   * Trades on these positions are skipped until new positions appear.
+   */
+  private async loadInitialPositionsSnapshot(): Promise<void> {
+    this.initialPositionsByAddress.clear();
+    this.initialPositionsLoaded = false;
+
+    const addresses = await db
+      .select()
+      .from(watchedAddresses)
+      .where(
+        and(
+          eq(watchedAddresses.isActive, true),
+          isNull(watchedAddresses.removedAt),
+          // Only snapshot wallets we will actively poll
+          eq(watchedAddresses.executionEnabled, true)
+        )
+      );
+
+    if (addresses.length === 0) {
+      this.initialPositionsLoaded = true;
+      return;
+    }
+
+    const concurrency = Math.max(1, config.polling.addressConcurrency || 1);
+    await this.runWithConcurrency(addresses, concurrency, async (address) => {
+      try {
+        const positions = await this.client.getUserPositions(
+          address.proxyWallet || address.address
+        );
+        const openPositions = positions.filter(
+          (p: any) => Number(p.size) > 0 && p.conditionId && p.asset
+        );
+        const keys = new Set(
+          openPositions.map(
+            (p: any) => `${p.conditionId}:${String(p.asset)}`
+          )
+        );
+        if (keys.size > 0) {
+          this.initialPositionsByAddress.set(address.id, keys);
+        }
+        console.log(
+          `[Watcher] Seeded ${keys.size} existing positions for ${address.label || address.address}`
+        );
+      } catch (error) {
+        console.warn(
+          `[Watcher] Failed to snapshot positions for ${address.address}:`,
+          error
+        );
+      }
+    });
+
+    this.initialPositionsLoaded = true;
+    console.log(
+      `[Watcher] Existing position snapshot loaded for ${addresses.length} addresses`
     );
   }
 
@@ -149,14 +226,13 @@ export class WatcherService {
 
       console.log(`[Watcher] Polling ${addresses.length} addresses...`);
 
-      // Stagger requests to respect rate limits
-      for (const address of addresses) {
-        // Skip if polled too recently
+      const concurrency = Math.max(1, config.polling.addressConcurrency || 1);
+      const queue = addresses.filter((address) => {
         const lastPoll = this.lastPollTime.get(address.id);
-        if (lastPoll && Date.now() - lastPoll < config.polling.intervalMs / 2) {
-          continue;
-        }
+        return !(lastPoll && Date.now() - lastPoll < config.polling.intervalMs / 2);
+      });
 
+      await this.runWithConcurrency(queue, concurrency, async (address) => {
         try {
           await this.pollAddress(address);
           this.lastPollTime.set(address.id, Date.now());
@@ -165,15 +241,28 @@ export class WatcherService {
             `[Watcher] Error polling address ${address.address}:`,
             error
           );
-          // Continue with other addresses
         }
-
-        // Small delay between addresses to avoid bursts
-        await this.delay(200);
-      }
+      });
     } catch (error) {
       console.error("[Watcher] Error in poll cycle:", error);
     }
+  }
+
+  private async runWithConcurrency<T>(
+    items: T[],
+    limit: number,
+    worker: (item: T) => Promise<void>
+  ): Promise<void> {
+    if (items.length === 0) return;
+    const queue = [...items];
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (queue.length) {
+        const item = queue.shift();
+        if (!item) return;
+        await worker(item);
+      }
+    });
+    await Promise.all(runners);
   }
 
   /**
@@ -184,7 +273,7 @@ export class WatcherService {
     const addressToQuery = address.proxyWallet || address.address;
     
     const trades = await this.client.getTradesByAddress(addressToQuery, {
-      limit: 50,
+      limit: 15,
     });
     
     // If we discovered a proxy wallet and don't have one stored, save it
@@ -213,7 +302,7 @@ export class WatcherService {
     // Process each new trade
     for (const trade of newTrades) {
       try {
-        await this.processTrade(trade, address);
+    await this.ingestTrade(trade, address);
       } catch (error) {
         console.error(
           `[Watcher] Error processing trade ${trade.id}:`,
@@ -263,9 +352,10 @@ export class WatcherService {
   /**
    * Process a single trade
    */
-  private async processTrade(
+  async ingestTrade(
     trade: PolymarketTrade,
-    address: (typeof watchedAddresses.$inferSelect)
+    address: (typeof watchedAddresses.$inferSelect),
+    streamReceivedAt?: Date
   ): Promise<void> {
     // Normalize the trade
     const normalized = this.normalizeTrade(trade, address.address);
@@ -340,6 +430,7 @@ export class WatcherService {
         totalValue: normalized.totalValue,
         executedAt: normalized.executedAt,
         rawData: normalized.rawData,
+        streamReceivedAt,
         idempotencyKey,
       })
       .returning();
@@ -534,6 +625,32 @@ export class WatcherService {
       return;
     }
 
+    // Check if trade was detected too late (BUY only - SELL/REDEEM should always execute)
+    if (observed.side === "BUY" && observed.executedAt) {
+      const buyMaxAgeSeconds = Number(await this.getSystemState("buy_max_age_seconds")) || 60;
+      const tradeAgeMs = Date.now() - new Date(observed.executedAt).getTime();
+      const tradeAgeSec = tradeAgeMs / 1000;
+      
+      if (tradeAgeSec > buyMaxAgeSeconds) {
+        console.log(
+          `[Watcher] Trade detected too late (${tradeAgeSec.toFixed(1)}s > ${buyMaxAgeSeconds}s limit), skipping BUY`
+        );
+        await this.recordWatcherSkip({
+          observed,
+          address,
+          reason: "OBSERVED_TOO_LATE",
+          details: {
+            source: "watcher",
+            tradeAgeSeconds: Number(tradeAgeSec.toFixed(1)),
+            maxAgeSeconds: buyMaxAgeSeconds,
+            whaleTradeTime: observed.executedAt.toISOString(),
+            detectedAt: new Date().toISOString(),
+          },
+        });
+        return;
+      }
+    }
+
     // Per-address pause toggle (UI: Pause/Resume). If disabled, don't even enqueue intents.
     if (!address.executionEnabled) {
       console.log(`[Watcher] Address execution disabled (${address.address}), skipping intent`);
@@ -544,6 +661,47 @@ export class WatcherService {
         details: { source: "watcher", executionEnabled: false },
       });
       return;
+    }
+
+    if (this.initialPositionsLoaded) {
+      const key = `${observed.marketId}:${observed.outcomeId}`;
+      const existing = this.initialPositionsByAddress.get(address.id);
+      if (existing?.has(key)) {
+        const localPosition = await db
+          .select({ id: positions.id })
+          .from(positions)
+          .where(
+            and(
+              eq(positions.watchedAddressId, address.id),
+              eq(positions.marketId, observed.marketId),
+              eq(positions.outcomeId, observed.outcomeId),
+              eq(positions.isOpen, true)
+            )
+          )
+          .limit(1);
+
+        if (localPosition.length === 0) {
+          console.log(
+            `[Watcher] Skipping trade on existing position at startup (${observed.marketId}:${observed.outcomeId})`
+          );
+          await this.recordWatcherSkip({
+            observed,
+            address,
+            reason: "EXISTING_POSITION_AT_START",
+            details: {
+              source: "watcher",
+              marketId: observed.marketId,
+              outcomeId: observed.outcomeId,
+              side: observed.side,
+            },
+          });
+          return;
+        } else {
+          console.log(
+            `[Watcher] Existing position at startup, but local position is open - allowing trade (${observed.marketId}:${observed.outcomeId})`
+          );
+        }
+      }
     }
 
     // Calculate scaled size based on trade type

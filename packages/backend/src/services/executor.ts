@@ -691,18 +691,33 @@ export class ExecutorService {
     // 4. Check max open positions (BUY only)
     // SELL/REDEEM reduce exposure, and liquidation should never be blocked here.
     if (data.side === "BUY") {
-      const openPositionsCount = await this.getOpenPositionsCount();
-      // Use DB-backed runtime setting so dashboard updates apply immediately.
-      // Fall back to env-config only if the setting is missing.
-      const settings = await this.system.getSettings();
-      const maxOpenPositions = Number(settings.maxOpenPositions || config.safety.maxOpenPositions);
+      const existingPosition = await db
+        .select({ id: positions.id })
+        .from(positions)
+        .where(
+          and(
+            eq(positions.watchedAddressId, data.watchedAddressId),
+            eq(positions.marketId, data.marketId),
+            eq(positions.outcomeId, data.outcomeId),
+            eq(positions.isOpen, true)
+          )
+        )
+        .limit(1);
 
-      if (openPositionsCount >= maxOpenPositions) {
-        return {
-          valid: false,
-          reason: "MAX_POSITIONS_REACHED",
-          details: { currentPositions: openPositionsCount, max: maxOpenPositions },
-        };
+      if (existingPosition.length === 0) {
+        const openPositionsCount = await this.getOpenPositionsCount();
+        // Use DB-backed runtime setting so dashboard updates apply immediately.
+        // Fall back to env-config only if the setting is missing.
+        const settings = await this.system.getSettings();
+        const maxOpenPositions = Number(settings.maxOpenPositions || config.safety.maxOpenPositions);
+
+        if (openPositionsCount >= maxOpenPositions) {
+          return {
+            valid: false,
+            reason: "MAX_POSITIONS_REACHED",
+            details: { currentPositions: openPositionsCount, max: maxOpenPositions },
+          };
+        }
       }
     }
 
@@ -746,15 +761,19 @@ export class ExecutorService {
         };
       }
 
-      // 5.5 Check available wallet balance (LIVE only; BUY only)
-      // In dry run, we intentionally allow execution regardless of real wallet funds.
-      // In live, avoid noisy failures/retries by skipping early if we can't afford the trade.
-      if (settings.dryRunMode !== true) {
+      // 5.5 Check available wallet balance (BUY only)
+      // In dry run, optionally enforce a simulated wallet balance to test low-fund behavior.
+      const enforceDryRunBalance = config.safety.dryRunEnforceBalance === true;
+      if (settings.dryRunMode !== true || enforceDryRunBalance) {
         const estimatedCost = tradeCost; // we place a LIMIT order at sourcePrice
         // Small buffer for fees/slippage; keep it small so $100 tests still place trades.
         const buffer = Decimal.max(toDecimal("0.10"), estimatedCost.times(toDecimal("0.01"))); // max($0.10, 1%)
         const required = estimatedCost.plus(buffer);
-        const available = toDecimal(settings.accountBalance || 0);
+        let available = toDecimal(settings.accountBalance || 0);
+        if (settings.dryRunMode === true) {
+          const openCost = await this.getOpenPositionsCost();
+          available = Decimal.max(toDecimal(0), available.minus(toDecimal(openCost)));
+        }
 
         if (available.lessThan(required)) {
           return {
@@ -765,7 +784,7 @@ export class ExecutorService {
               estimatedCost: estimatedCost.toFixed(8),
               buffer: buffer.toFixed(8),
               required: required.toFixed(8),
-              note: "LIVE balance check (USDC.e)",
+              note: settings.dryRunMode ? "DRY RUN balance check (simulated)" : "LIVE balance check (USDC.e)",
             },
           };
         }
@@ -791,11 +810,20 @@ export class ExecutorService {
     address: typeof watchedAddresses.$inferSelect
   ): Promise<{ valid: boolean; reason?: SkipReason; details?: Record<string, unknown> }> {
     try {
-      // SELL trades ALWAYS execute - no price validation, exit positions immediately
-      if (data.side === "SELL") {
-        console.log(`[Executor] SELL trade - executing immediately (no price threshold)`);
-        return { valid: true };
+    const executionMode = config.safety.executionPriceMode || "SOURCE";
+    const maxSlippagePct = Number(config.safety.buyMaxSlippagePct ?? 0);
+
+    // SELL trades ALWAYS execute - no price validation, exit positions immediately
+    if (data.side === "SELL") {
+      console.log(`[Executor] SELL trade - executing immediately (no price threshold)`);
+      if (executionMode === "CURRENT") {
+        const currentPrice = await this.client.getPrice(data.outcomeId);
+        if (currentPrice) {
+          data.executionPrice = currentPrice;
+        }
       }
+      return { valid: true };
+    }
 
       // Fetch current price (only needed for BUY)
       const currentPrice = await this.client.getPrice(data.outcomeId);
@@ -805,6 +833,18 @@ export class ExecutorService {
           `[Executor] Could not fetch current price for ${data.outcomeId}, proceeding with caution`
         );
         return { valid: true };
+      }
+
+      // Never BUY at $1.00 (or above) - no upside.
+      if (toDecimal(currentPrice).greaterThanOrEqualTo(toDecimal("0.999"))) {
+        return {
+          valid: false,
+          reason: "PRICE_MOVED_UNFAVORABLY",
+          details: {
+            currentPrice,
+            note: "BUY blocked at/near $1.00",
+          },
+        };
       }
 
       // Calculate deviation with side awareness
@@ -821,20 +861,50 @@ export class ExecutorService {
           `deviation=${deviation}% (${direction}), threshold=${threshold}%, unfavorable=${isUnfavorable}`
       );
 
-      // Skip BUY if price moved unfavorably beyond threshold
-      if (isUnfavorable && parseFloat(deviation) > threshold) {
-        return {
-          valid: false,
-          reason: "PRICE_MOVED_UNFAVORABLY",
-          details: {
-            sourcePrice: data.sourcePrice,
-            currentPrice,
-            deviation,
-            threshold,
-            direction,
-            side: data.side,
-          },
-        };
+      const deviationPct = parseFloat(deviation);
+      const allowWithinSlippage = maxSlippagePct > 0 && deviationPct <= maxSlippagePct;
+
+      if (isUnfavorable && deviationPct > threshold) {
+        if (executionMode === "MARKET") {
+          if (!allowWithinSlippage) {
+            return {
+              valid: false,
+              reason: "PRICE_MOVED_UNFAVORABLY",
+              details: {
+                sourcePrice: data.sourcePrice,
+                currentPrice,
+                deviation,
+                threshold,
+                maxSlippagePct,
+                direction,
+                side: data.side,
+                executionMode,
+              },
+            };
+          }
+          console.log(
+            `[Executor] MARKET BUY allowed within max slippage ${maxSlippagePct}% (deviation=${deviationPct}%)`
+          );
+        } else if (allowWithinSlippage) {
+          console.log(
+            `[Executor] Allowing BUY despite unfavorable move (${deviationPct}%) within max slippage ${maxSlippagePct}%`
+          );
+        } else {
+          return {
+            valid: false,
+            reason: "PRICE_MOVED_UNFAVORABLY",
+            details: {
+              sourcePrice: data.sourcePrice,
+              currentPrice,
+              deviation,
+              threshold,
+              maxSlippagePct,
+              direction,
+              side: data.side,
+              executionMode,
+            },
+          };
+        }
       }
 
       // Update intent with current price
@@ -842,6 +912,10 @@ export class ExecutorService {
         .update(executionIntents)
         .set({ priceAtCreation: currentPrice })
         .where(eq(executionIntents.id, data.executionIntentId));
+
+      if (executionMode === "CURRENT") {
+        data.executionPrice = currentPrice;
+      }
 
       return { valid: true };
     } catch (error) {
@@ -858,19 +932,66 @@ export class ExecutorService {
     data: ExecuteTradeJob,
     startTime: number
   ): Promise<void> {
+    // Get current market price before execution for comparison
+    const preExecutionPrice = await this.client.getPrice(
+      data.outcomeId,
+      data.side.toLowerCase() as "buy" | "sell"
+    );
+
     console.log(
       `[Executor] Executing trade: ${data.side} ${data.scaledSize} @ market ${data.marketId}`
     );
+    console.log(
+      `[Executor] Price comparison - Whale: $${data.sourcePrice} | Current market: $${preExecutionPrice || "N/A"}`
+    );
 
-    // Place the order
+    // Place MARKET ORDER (FOK - Fill or Kill) - no price parameter
     const result = await this.client.placeOrder({
       tokenId: data.outcomeId,
       side: data.side,
       size: data.scaledSize,
-      price: data.sourcePrice, // Use source price as limit price for safety
+      // No price = market order (FOK)
     });
 
     const executionLatency = Date.now() - startTime;
+
+    // Handle non-fills (FOK either fills 100% or fails completely)
+    const filledSizeNum = parseFloat(result.filledSize || data.scaledSize);
+    
+    if (result.status === "failed" || filledSizeNum === 0) {
+      console.log(`[Executor] Market order did not fill (FOK failed)`);
+      await this.skipTrade(data, "PRICE_MOVED_UNFAVORABLY", {
+        reason: "Market order (FOK) did not fill - insufficient liquidity or price moved",
+        requestedSize: data.scaledSize,
+        whalePrice: data.sourcePrice,
+        marketPriceAtExecution: preExecutionPrice,
+      });
+      return;
+    }
+
+    // FOK orders are always 100% filled if they succeed (no partial fills)
+
+    // Dry run: the realistic simulation already provides calibrated prices
+    // Only override if dryRunLivePrices is true AND result doesn't have a price
+    const settings = await this.system.getSettings();
+    if (
+      settings.dryRunMode === true &&
+      result.status === "simulated" &&
+      config.safety.dryRunLivePrices === true &&
+      !result.avgPrice
+    ) {
+      try {
+        const livePrice = await this.client.getPrice(
+          data.outcomeId,
+          data.side.toLowerCase() as "buy" | "sell"
+        );
+        if (livePrice) {
+          result.avgPrice = livePrice;
+        }
+      } catch (error) {
+        console.warn("[Executor] DRY RUN - Failed to fetch live price for P/L");
+      }
+    }
 
     // Calculate slippage if we have execution price
     let slippage: string | undefined;
@@ -884,6 +1005,9 @@ export class ExecutorService {
         .abs()
         .toFixed(6);
     }
+    
+    // Use actual filled size for all downstream calculations
+    const actualFilledSize = result.filledSize || data.scaledSize;
 
     // Calculate P/L for SELL/REDEEM trades
     let realizedPnl: string | undefined;
@@ -922,6 +1046,9 @@ export class ExecutorService {
 
     // Record executed trade (use null instead of undefined for optional fields)
     // DB enforces uniqueness by executionIntentId; if we hit a duplicate, treat as idempotent.
+    // FOK orders are always "filled" (100%) if they succeed
+    const tradeStatus = result.status === "simulated" ? "filled" : (result.status || "filled");
+    
     try {
       await db.insert(executedTrades).values({
         executionIntentId: data.executionIntentId ?? null,
@@ -934,10 +1061,10 @@ export class ExecutorService {
         requestedPrice: data.sourcePrice,
         executedPrice: result.avgPrice,
         requestedSize: data.scaledSize,
-        executedSize: result.filledSize,
+        executedSize: actualFilledSize,
         slippage,
         realizedPnl,
-        status: result.status === "simulated" ? "filled" : result.status,
+        status: tradeStatus,
         executionLatencyMs: executionLatency,
         rawResponse: result,
         executedAt: new Date(),
@@ -963,8 +1090,19 @@ export class ExecutorService {
     // Increment trade counter
     this.tradesThisMinute++;
 
+    // Calculate and log price comparison
+    const whalePriceNum = parseFloat(data.sourcePrice);
+    const ourPriceNum = parseFloat(result.avgPrice || data.sourcePrice);
+    const priceDiff = ourPriceNum - whalePriceNum;
+    const priceDiffPct = (priceDiff / whalePriceNum) * 100;
+    const priceDirection = data.side === "BUY" 
+      ? (priceDiff > 0 ? "WORSE (paid more)" : priceDiff < 0 ? "BETTER (paid less)" : "SAME")
+      : (priceDiff > 0 ? "BETTER (sold higher)" : priceDiff < 0 ? "WORSE (sold lower)" : "SAME");
+
     console.log(
-      `[Executor] Trade executed successfully: ${result.orderId} (latency: ${executionLatency}ms)`
+      `[Executor] ✓ Trade executed: ${result.orderId} (${executionLatency}ms)\n` +
+      `           Whale price: $${whalePriceNum.toFixed(4)} | Our price: $${ourPriceNum.toFixed(4)}\n` +
+      `           Difference: ${priceDiff >= 0 ? "+" : ""}$${priceDiff.toFixed(4)} (${priceDiffPct >= 0 ? "+" : ""}${priceDiffPct.toFixed(2)}%) - ${priceDirection}`
     );
   }
 
@@ -1165,6 +1303,10 @@ export class ExecutorService {
         return; // Don't log error, just skip silently
       }
 
+      // Use upsert to handle race condition where two concurrent BUYs both try to create
+      const tradeSizeStr = tradeSize.toFixed(8);
+      const tradeCostStr = tradeSize.times(tradePrice).toFixed(8);
+      
       await db.insert(positions).values({
         watchedAddressId: data.watchedAddressId,
         marketId: data.marketId,
@@ -1172,13 +1314,26 @@ export class ExecutorService {
         marketQuestion: marketQuestion,
         outcomeName: outcomeName,
         outcomeId: data.outcomeId,
-        size: tradeSize.toFixed(8),
+        size: tradeSizeStr,
         averageEntryPrice: tradePrice.toFixed(8),
-        totalCost: tradeSize.times(tradePrice).toFixed(8),
+        totalCost: tradeCostStr,
         lastPrice: avgPrice,
+      }).onConflictDoUpdate({
+        target: [positions.watchedAddressId, positions.marketId, positions.outcomeId],
+        set: {
+          // If position already exists (race condition), add to it instead
+          // Cast back to numeric for the math, then to text for storage
+          size: sql`(COALESCE(${positions.size}::numeric, 0) + ${tradeSizeStr}::numeric)`,
+          totalCost: sql`(COALESCE(${positions.totalCost}::numeric, 0) + ${tradeCostStr}::numeric)`,
+          averageEntryPrice: sql`((COALESCE(${positions.totalCost}::numeric, 0) + ${tradeCostStr}::numeric) / NULLIF(COALESCE(${positions.size}::numeric, 0) + ${tradeSizeStr}::numeric, 0))`,
+          lastPrice: avgPrice,
+          isOpen: true,
+          closedAt: sql`NULL`,
+          updatedAt: new Date(),
+        },
       });
       
-      console.log(`[Executor] Created position: ${marketQuestion} - ${outcomeName || 'Unknown'} (${tradeSize.toFixed(2)} shares)`);
+      console.log(`[Executor] Created/updated position: ${marketQuestion} - ${outcomeName || 'Unknown'} (${tradeSize.toFixed(2)} shares)`);
     }
   }
 
@@ -1216,6 +1371,14 @@ export class ExecutorService {
       .from(positions)
       .where(and(eq(positions.marketId, marketId), eq(positions.isOpen, true)));
 
+    return result[0]?.total || "0";
+  }
+
+  private async getOpenPositionsCost(): Promise<string> {
+    const result = await db
+      .select({ total: sql<string>`coalesce(sum(${positions.totalCost}), 0)` })
+      .from(positions)
+      .where(eq(positions.isOpen, true));
     return result[0]?.total || "0";
   }
 

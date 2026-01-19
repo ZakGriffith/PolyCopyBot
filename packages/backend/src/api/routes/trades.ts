@@ -8,6 +8,10 @@ import {
   skippedTrades,
   executionIntents,
   watchedAddresses,
+  positions,
+  streamTrades,
+  streamTraderWatchlist,
+  tradeArchive,
 } from "../../db/schema.js";
 import { eq, desc, and, sql, gte, lte, inArray } from "drizzle-orm";
 import { PaginationSchema, TradeFilterSchema } from "../../types/index.js";
@@ -23,7 +27,7 @@ app.get(
   zValidator("query", PaginationSchema.merge(TradeFilterSchema)),
   async (c) => {
     try {
-      const { page, limit, watchedAddressId, marketId, side, startDate, endDate, includePaused } =
+      const { page, limit, watchedAddressId, marketId, side, startDate, endDate, includePaused, streamOnly } =
         c.req.valid("query");
       const offset = (page - 1) * limit;
 
@@ -43,6 +47,9 @@ app.get(
       }
       if (endDate) {
         conditions.push(lte(observedTrades.executedAt, endDate));
+      }
+      if (streamOnly === true) {
+        conditions.push(sql`${observedTrades.streamReceivedAt} IS NOT NULL`);
       }
       // Only show observed trades for unpaused wallets if includePaused=false
       if (includePaused === false) {
@@ -229,17 +236,31 @@ app.get(
             label: watchedAddresses.label,
             proxyWallet: watchedAddresses.proxyWallet,
           },
+          position: {
+            averageEntryPrice: positions.averageEntryPrice,
+            isOpen: positions.isOpen,
+          },
           observed: {
             marketSlug: observedTrades.marketSlug,
             marketQuestion: observedTrades.marketQuestion,
             outcomeName: observedTrades.outcomeName,
             createdAt: observedTrades.createdAt,
+            executedAt: observedTrades.executedAt,
+            streamReceivedAt: observedTrades.streamReceivedAt,
           },
         })
         .from(executedTrades)
         .leftJoin(
           watchedAddresses,
           eq(executedTrades.watchedAddressId, watchedAddresses.id)
+        )
+        .leftJoin(
+          positions,
+          and(
+            eq(executedTrades.watchedAddressId, positions.watchedAddressId),
+            eq(executedTrades.marketId, positions.marketId),
+            eq(executedTrades.outcomeId, positions.outcomeId)
+          )
         )
         .leftJoin(
           observedTrades,
@@ -258,21 +279,45 @@ app.get(
 
       return c.json({
         success: true,
-        data: trades.map((t) => ({
-          ...t.trade,
-          watchedAddress: t.address,
-          market: {
-            marketSlug: t.observed?.marketSlug ?? null,
-            marketQuestion: t.observed?.marketQuestion ?? null,
-            outcomeName: t.observed?.outcomeName ?? null,
-          },
-          // Signal→Fill latency: when our watcher observed the trade (observed_trades.created_at)
-          // to when we recorded our execution (executed_trades.executed_at).
-          signalLatencyMs:
-            t.trade.executedAt && t.observed?.createdAt
-              ? new Date(t.trade.executedAt).getTime() - new Date(t.observed.createdAt).getTime()
-              : null,
-        })),
+        data: trades.map((t) => {
+          // Whale trade time (when the whale executed their trade)
+          const whaleTradeTime = t.observed?.executedAt 
+            ? new Date(t.observed.executedAt).getTime() 
+            : null;
+          // Our execution time
+          const ourExecutionTime = t.trade.executedAt 
+            ? new Date(t.trade.executedAt).getTime() 
+            : null;
+          // Total delay from whale trade to our execution
+          const totalDelayMs = whaleTradeTime && ourExecutionTime
+            ? ourExecutionTime - whaleTradeTime
+            : null;
+            
+          return {
+            ...t.trade,
+            watchedAddress: t.address,
+            position: {
+              averageEntryPrice: t.position?.averageEntryPrice ?? null,
+              isOpen: t.position?.isOpen ?? null,
+            },
+            market: {
+              marketSlug: t.observed?.marketSlug ?? null,
+              marketQuestion: t.observed?.marketQuestion ?? null,
+              outcomeName: t.observed?.outcomeName ?? null,
+            },
+            source: t.observed?.streamReceivedAt ? "stream" : "poll",
+            // Whale's original trade time
+            whaleTradeAt: t.observed?.executedAt ?? null,
+            // Total delay: whale trade → our execution complete
+            totalDelayMs,
+            // Signal→Fill latency: when our watcher observed the trade (observed_trades.created_at)
+            // to when we recorded our execution (executed_trades.executed_at).
+            signalLatencyMs:
+              t.trade.executedAt && t.observed?.createdAt
+                ? new Date(t.trade.executedAt).getTime() - new Date(t.observed.createdAt).getTime()
+                : null,
+          };
+        }),
         pagination: {
           page,
           limit,
@@ -337,6 +382,7 @@ app.get(
             outcomeName: observedTrades.outcomeName,
             side: observedTrades.side,
             size: observedTrades.size,
+            executedAt: observedTrades.executedAt,
           },
         })
         .from(skippedTrades)
@@ -370,11 +416,26 @@ app.get(
 
       return c.json({
         success: true,
-        data: trades.map((t) => ({
-          ...t.trade,
-          watchedAddress: t.address,
-          observedTrade: t.observed,
-        })),
+        data: trades.map((t) => {
+          // Calculate delay from whale trade to skip decision
+          const whaleTradeTime = t.observed?.executedAt 
+            ? new Date(t.observed.executedAt).getTime() 
+            : null;
+          const skipDecisionTime = t.trade.createdAt 
+            ? new Date(t.trade.createdAt).getTime() 
+            : null;
+          const attemptDelayMs = whaleTradeTime && skipDecisionTime
+            ? skipDecisionTime - whaleTradeTime
+            : null;
+            
+          return {
+            ...t.trade,
+            watchedAddress: t.address,
+            observedTrade: t.observed,
+            whaleTradeAt: t.observed?.executedAt ?? null,
+            attemptDelayMs,
+          };
+        }),
         pagination: {
           page,
           limit,
@@ -1018,6 +1079,735 @@ app.get("/trader-performance", async (c) => {
     );
   }
 });
+
+/**
+ * GET /trades/stream/trader-performance
+ * Analyze performance of stream trades by trader (only when address present).
+ */
+app.get(
+  "/stream/trader-performance",
+  zValidator(
+    "query",
+    z.object({
+      days: z.coerce.number().min(1).max(365).optional().default(7),
+      limit: z.coerce.number().min(1).max(5000).optional().default(2000),
+      minTrades: z.coerce.number().min(1).max(500).optional().default(5),
+      maxAssets: z.coerce.number().min(1).max(500).optional().default(100),
+    })
+  ),
+  async (c) => {
+    try {
+      const { days, limit, minTrades, maxAssets } = c.req.valid("query");
+      const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+      const rows = await db
+        .select()
+        .from(streamTrades)
+        .where(gte(streamTrades.executedAt, since))
+        .orderBy(desc(streamTrades.executedAt))
+        .limit(limit);
+
+      if (rows.length === 0) {
+        return c.json({
+          success: true,
+          data: {
+            windowDays: days,
+            traders: [],
+            aggregate: {
+              totalTraders: 0,
+              totalTrades: 0,
+            },
+            pricesChecked: 0,
+          },
+        });
+      }
+
+      const uniqueAssets = [...new Set(rows.map((row) => row.assetId))].slice(0, maxAssets);
+      const priceMap = new Map<string, number>();
+      const { getPolymarketClient } = await import("../../services/polymarket-client.js");
+      const polymarket = getPolymarketClient();
+
+      for (const assetId of uniqueAssets) {
+        try {
+          const price = await polymarket.getPrice(assetId);
+          if (price !== null) {
+            priceMap.set(assetId, Number(price));
+          }
+        } catch {
+          // Ignore price fetch failures for this asset
+        }
+      }
+
+      const traderStats = new Map<
+        string,
+        {
+          trader: string;
+          totalTrades: number;
+          tradesWithPrice: number;
+          buyTrades: number;
+          sellTrades: number;
+          buyWins: number;
+          sellWins: number;
+          totalPnl: number;
+          avgPnlPerTrade: number;
+          firstSeenAt: string;
+          lastSeenAt: string;
+        }
+      >();
+
+      for (const row of rows) {
+        const trader = row.trader;
+        const currentPrice = priceMap.get(row.assetId);
+
+        let stats = traderStats.get(trader);
+        if (!stats) {
+          stats = {
+            trader,
+            totalTrades: 0,
+            tradesWithPrice: 0,
+            buyTrades: 0,
+            sellTrades: 0,
+            buyWins: 0,
+            sellWins: 0,
+            totalPnl: 0,
+            avgPnlPerTrade: 0,
+            firstSeenAt: row.executedAt.toISOString(),
+            lastSeenAt: row.executedAt.toISOString(),
+          };
+          traderStats.set(trader, stats);
+        }
+
+        stats.totalTrades += 1;
+        const executedAtIso = row.executedAt.toISOString();
+        const executedAtMs = row.executedAt.getTime();
+        if (executedAtMs > new Date(stats.lastSeenAt).getTime()) {
+          stats.lastSeenAt = executedAtIso;
+        }
+        if (executedAtMs < new Date(stats.firstSeenAt).getTime()) {
+          stats.firstSeenAt = executedAtIso;
+        }
+
+        if (row.side === "BUY") stats.buyTrades += 1;
+        if (row.side === "SELL") stats.sellTrades += 1;
+
+        if (currentPrice !== undefined) {
+          stats.tradesWithPrice += 1;
+          const tradePrice = Number(row.price);
+          const tradeSize = Number(row.size);
+          const pnl =
+            row.side === "BUY"
+              ? (currentPrice - tradePrice) * tradeSize
+              : (tradePrice - currentPrice) * tradeSize;
+
+          stats.totalPnl += pnl;
+          if (row.side === "BUY" && pnl > 0) stats.buyWins += 1;
+          if (row.side === "SELL" && pnl > 0) stats.sellWins += 1;
+        }
+      }
+
+      const traders = Array.from(traderStats.values())
+        .filter((t) => t.totalTrades >= minTrades)
+        .map((t) => ({
+          ...t,
+          avgPnlPerTrade: t.tradesWithPrice ? t.totalPnl / t.tradesWithPrice : 0,
+          buyWinRate: t.buyTrades
+            ? (t.buyWins / Math.min(t.buyTrades, t.tradesWithPrice)) * 100
+            : 0,
+          sellWinRate: t.sellTrades
+            ? (t.sellWins / Math.min(t.sellTrades, t.tradesWithPrice)) * 100
+            : 0,
+          overallWinRate: t.tradesWithPrice
+            ? ((t.buyWins + t.sellWins) / t.tradesWithPrice) * 100
+            : 0,
+        }))
+        .sort((a, b) => b.totalPnl - a.totalPnl);
+
+      return c.json({
+        success: true,
+        data: {
+          windowDays: days,
+          traders,
+          aggregate: {
+            totalTraders: traders.length,
+            totalTrades: rows.length,
+          },
+          pricesChecked: priceMap.size,
+          note: "P/L uses current price vs trade price; stream trades only include events with trader address.",
+        },
+      });
+    } catch (error) {
+      console.error("Error calculating stream trader performance:", error);
+      return c.json({ success: false, error: "Failed to calculate stream trader performance" }, 500);
+    }
+  }
+);
+
+/**
+ * GET /trades/stream/watchlist
+ * List watchlisted stream traders.
+ */
+app.get("/stream/watchlist", async (c) => {
+  try {
+    const rows = await db
+      .select()
+      .from(streamTraderWatchlist)
+      .orderBy(desc(streamTraderWatchlist.createdAt));
+    return c.json({ success: true, data: rows });
+  } catch (error) {
+    console.error("Error fetching stream watchlist:", error);
+    return c.json({ success: false, error: "Failed to fetch watchlist" }, 500);
+  }
+});
+
+/**
+ * POST /trades/stream/watchlist
+ * Add a trader to the watchlist.
+ */
+app.post(
+  "/stream/watchlist",
+  zValidator(
+    "json",
+    z.object({
+      trader: z.string().min(3).max(66),
+      label: z.string().max(255).optional(),
+    })
+  ),
+  async (c) => {
+    try {
+      const { trader, label } = c.req.valid("json");
+      const normalized = trader.toLowerCase();
+      if (!normalized.startsWith("0x")) {
+        return c.json({ success: false, error: "Trader must be a wallet address" }, 400);
+      }
+      const [row] = await db
+        .insert(streamTraderWatchlist)
+        .values({ trader: normalized, label: label ?? null })
+        .onConflictDoNothing()
+        .returning();
+      return c.json({ success: true, data: row ?? null });
+    } catch (error) {
+      console.error("Error adding stream watchlist trader:", error);
+      return c.json({ success: false, error: "Failed to add watchlist trader" }, 500);
+    }
+  }
+);
+
+/**
+ * DELETE /trades/stream/watchlist/:trader
+ * Remove a trader from the watchlist.
+ */
+app.delete("/stream/watchlist/:trader", async (c) => {
+  try {
+    const trader = c.req.param("trader").toLowerCase();
+    await db.delete(streamTraderWatchlist).where(eq(streamTraderWatchlist.trader, trader));
+    return c.json({ success: true });
+  } catch (error) {
+    console.error("Error removing stream watchlist trader:", error);
+    return c.json({ success: false, error: "Failed to remove watchlist trader" }, 500);
+  }
+});
+
+/**
+ * GET /trades/stream/watchlist/performance
+ * P/L over time for watchlisted stream traders.
+ */
+app.get(
+  "/stream/watchlist/performance",
+  zValidator(
+    "query",
+    z.object({
+      days: z.coerce.number().min(1).max(365).optional().default(7),
+      maxAssets: z.coerce.number().min(1).max(500).optional().default(150),
+    })
+  ),
+  async (c) => {
+    try {
+      const { days, maxAssets } = c.req.valid("query");
+      const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+      const watchlist = await db.select().from(streamTraderWatchlist);
+
+      if (watchlist.length === 0) {
+        return c.json({
+          success: true,
+          data: { windowDays: days, traders: [], pricesChecked: 0 },
+        });
+      }
+
+      const traderSet = new Set(watchlist.map((w) => w.trader.toLowerCase()));
+      const trades = await db
+        .select()
+        .from(streamTrades)
+        .where(
+          and(
+            gte(streamTrades.executedAt, since),
+            inArray(streamTrades.trader, Array.from(traderSet))
+          )
+        )
+        .orderBy(desc(streamTrades.executedAt));
+
+      const uniqueAssets = [...new Set(trades.map((row) => row.assetId))].slice(0, maxAssets);
+      const priceMap = new Map<string, number>();
+      const { getPolymarketClient } = await import("../../services/polymarket-client.js");
+      const polymarket = getPolymarketClient();
+
+      for (const assetId of uniqueAssets) {
+        try {
+          const price = await polymarket.getPrice(assetId);
+          if (price !== null) {
+            priceMap.set(assetId, Number(price));
+          }
+        } catch {
+          // Ignore price fetch failures for this asset
+        }
+      }
+
+      const seriesByTrader = new Map<
+        string,
+        Map<string, { date: string; pnl: number; trades: number; tradesWithPrice: number }>
+      >();
+
+      for (const row of trades) {
+        const currentPrice = priceMap.get(row.assetId);
+        const dateKey = row.executedAt.toISOString().slice(0, 10);
+        const trader = row.trader.toLowerCase();
+
+        if (!seriesByTrader.has(trader)) {
+          seriesByTrader.set(trader, new Map());
+        }
+        const traderSeries = seriesByTrader.get(trader)!;
+        if (!traderSeries.has(dateKey)) {
+          traderSeries.set(dateKey, { date: dateKey, pnl: 0, trades: 0, tradesWithPrice: 0 });
+        }
+        const bucket = traderSeries.get(dateKey)!;
+        bucket.trades += 1;
+
+        if (currentPrice !== undefined) {
+          const tradePrice = Number(row.price);
+          const tradeSize = Number(row.size);
+          const pnl =
+            row.side === "BUY"
+              ? (currentPrice - tradePrice) * tradeSize
+              : (tradePrice - currentPrice) * tradeSize;
+          bucket.pnl += pnl;
+          bucket.tradesWithPrice += 1;
+        }
+      }
+
+      const traders = watchlist.map((w) => {
+        const seriesMap = seriesByTrader.get(w.trader.toLowerCase()) || new Map();
+        const series = Array.from(seriesMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+        return { trader: w.trader, label: w.label, series };
+      });
+
+      return c.json({
+        success: true,
+        data: { windowDays: days, traders, pricesChecked: priceMap.size },
+      });
+    } catch (error) {
+      console.error("Error building stream watchlist performance:", error);
+      return c.json({ success: false, error: "Failed to build watchlist performance" }, 500);
+    }
+  }
+);
+
+/**
+ * GET /trades/export/csv
+ * Export comprehensive trade data as CSV.
+ * Includes all observed trades (current + archived) and what the bot did with each.
+ */
+app.get(
+  "/export/csv",
+  zValidator(
+    "query",
+    z.object({
+      days: z.coerce.number().min(1).max(365).optional().default(30),
+      watchedAddressId: z.string().uuid().optional(),
+      includeArchive: z.string().optional().transform((v) => v !== "false").default("true"),
+    })
+  ),
+  async (c) => {
+    try {
+      const { days, watchedAddressId, includeArchive } = c.req.valid("query");
+      const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+      // Get system settings for dry run status
+      const { getSystemService } = await import("../../services/system.js");
+      const settings = await getSystemService().getSettings();
+      const isDryRun = settings.dryRunMode;
+
+      // Helper to safely format dates
+      const formatDate = (d: Date | string | null | undefined): string => {
+        if (!d) return "";
+        try {
+          if (d instanceof Date) return d.toISOString();
+          return new Date(d).toISOString();
+        } catch {
+          return String(d);
+        }
+      };
+
+      // Escape and format values for CSV
+      const escapeCSV = (val: unknown): string => {
+        if (val === null || val === undefined) return "";
+        const str = String(val);
+        if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+
+      // CSV header row (added Session_ID and Is_Archived columns)
+      const headers = [
+        // Archive Info
+        "Is_Archived",
+        "Session_ID",
+        // Mode
+        "Mode",
+        // Observed Trade Info
+        "Observed_ID",
+        "Whale_Trade_Time",
+        "Bot_Recorded_At",
+        "Bot_Decision_At",
+        "Detection_Delay_Ms",
+        "Decision_Delay_Ms",
+        "Total_Delay_Ms",
+        "Source_Trade_ID",
+        "Watched_Address",
+        "Watched_Label",
+        "Wallet_Execution_Enabled",
+        "Market_ID",
+        "Market_Slug",
+        "Market_Question",
+        "Outcome_ID",
+        "Outcome_Name",
+        "Observed_Side",
+        "Observed_Price",
+        "Observed_Size",
+        "Observed_Total_Value",
+        "Stream_Received_At",
+        "Detection_Source",
+        // Bot Action
+        "Bot_Action",
+        "Skip_Reason",
+        "Skip_Details",
+        // Executed Trade Info (if applicable)
+        "Executed_ID",
+        "Executed_Time",
+        "Order_ID",
+        "Executed_Side",
+        "Requested_Price",
+        "Executed_Price",
+        "Price_Diff_Absolute",
+        "Price_Diff_Percent",
+        "Requested_Size",
+        "Executed_Size",
+        "Fill_Rate_Percent",
+        "Slippage_Percent",
+        "Total_Cost",
+        "Fees",
+        "Realized_PnL",
+        "Execution_Status",
+        "Execution_Latency_Ms",
+        // Skip Trade Extra Info (if applicable)
+        "Skip_Source_Price",
+        "Skip_Current_Price",
+        "Skip_Price_Deviation",
+        "Skip_Threshold_At_Time",
+      ];
+
+      // Build CSV rows
+      const rows: string[][] = [headers];
+
+      // =========================================================================
+      // PART 1: Current (non-archived) trades
+      // =========================================================================
+      
+      // Build where clause for observed trades
+      const whereClause = watchedAddressId
+        ? and(gte(observedTrades.createdAt, since), eq(observedTrades.watchedAddressId, watchedAddressId))
+        : gte(observedTrades.createdAt, since);
+
+      // Fetch all observed trades with their related executed/skipped trades
+      const observed = await db
+        .select({
+          observed: observedTrades,
+          address: {
+            id: watchedAddresses.id,
+            address: watchedAddresses.address,
+            label: watchedAddresses.label,
+            proxyWallet: watchedAddresses.proxyWallet,
+            executionEnabled: watchedAddresses.executionEnabled,
+          },
+        })
+        .from(observedTrades)
+        .leftJoin(watchedAddresses, eq(observedTrades.watchedAddressId, watchedAddresses.id))
+        .where(whereClause)
+        .orderBy(desc(observedTrades.executedAt));
+
+      // Fetch executed trades for these observed trades
+      const observedIds = observed.map((o) => o.observed.id);
+      
+      const executed = observedIds.length > 0
+        ? await db
+            .select()
+            .from(executedTrades)
+            .where(inArray(executedTrades.observedTradeId, observedIds))
+        : [];
+
+      // Fetch skipped trades for these observed trades
+      const skipped = observedIds.length > 0
+        ? await db
+            .select()
+            .from(skippedTrades)
+            .where(inArray(skippedTrades.observedTradeId, observedIds))
+        : [];
+
+      // Create lookup maps
+      const executedMap = new Map(executed.map((e) => [e.observedTradeId, e]));
+      const skippedMap = new Map(skipped.map((s) => [s.observedTradeId, s]));
+
+      for (const { observed: obs, address } of observed) {
+        const exec = executedMap.get(obs.id);
+        const skip = skippedMap.get(obs.id);
+
+        let botAction = "NO_ACTION";
+        if (exec) botAction = "EXECUTED";
+        else if (skip) botAction = "SKIPPED";
+
+        // Determine detection source
+        const detectionSource = obs.streamReceivedAt ? "STREAM" : "POLL";
+
+        // Calculate price differences if executed
+        let priceDiffAbsolute = "";
+        let priceDiffPercent = "";
+        let fillRatePercent = "";
+
+        if (exec && exec.executedPrice) {
+          const obsPrice = parseFloat(String(obs.price));
+          const execPrice = parseFloat(String(exec.executedPrice));
+          const reqSize = parseFloat(String(exec.requestedSize));
+          const execSize = exec.executedSize ? parseFloat(String(exec.executedSize)) : reqSize;
+
+          priceDiffAbsolute = (execPrice - obsPrice).toFixed(8);
+          priceDiffPercent = obsPrice > 0 ? (((execPrice - obsPrice) / obsPrice) * 100).toFixed(4) : "";
+          fillRatePercent = reqSize > 0 ? ((execSize / reqSize) * 100).toFixed(2) : "";
+        }
+
+        // Determine mode from orderId pattern for executed trades
+        let mode = isDryRun ? "DRY_RUN" : "LIVE";
+        if (exec && exec.orderId) {
+          if (exec.orderId.startsWith("dry-run-")) {
+            mode = "DRY_RUN";
+          } else {
+            mode = "LIVE";
+          }
+        }
+
+        // Calculate timing delays
+        const whaleTradeTime = obs.executedAt ? new Date(obs.executedAt).getTime() : null;
+        const botRecordedAt = obs.createdAt ? new Date(obs.createdAt).getTime() : null;
+        const botDecisionAt = exec?.createdAt 
+          ? new Date(exec.createdAt).getTime() 
+          : (skip?.createdAt ? new Date(skip.createdAt).getTime() : null);
+        
+        const detectionDelayMs = whaleTradeTime && botRecordedAt 
+          ? botRecordedAt - whaleTradeTime 
+          : null;
+        const decisionDelayMs = botRecordedAt && botDecisionAt 
+          ? botDecisionAt - botRecordedAt 
+          : null;
+        const totalDelayMs = whaleTradeTime && botDecisionAt 
+          ? botDecisionAt - whaleTradeTime 
+          : null;
+
+        const row = [
+          // Archive Info
+          "false", // Is_Archived
+          "", // Session_ID (current session has no ID)
+          // Mode
+          mode,
+          // Observed Trade Info
+          escapeCSV(obs.id),
+          escapeCSV(formatDate(obs.executedAt)),
+          escapeCSV(formatDate(obs.createdAt)),
+          escapeCSV(botDecisionAt ? formatDate(new Date(botDecisionAt)) : ""),
+          escapeCSV(detectionDelayMs ?? ""),
+          escapeCSV(decisionDelayMs ?? ""),
+          escapeCSV(totalDelayMs ?? ""),
+          escapeCSV(obs.sourceTradeId),
+          escapeCSV(address?.address),
+          escapeCSV(address?.label),
+          escapeCSV(address?.executionEnabled),
+          escapeCSV(obs.marketId),
+          escapeCSV(obs.marketSlug),
+          escapeCSV(obs.marketQuestion),
+          escapeCSV(obs.outcomeId),
+          escapeCSV(obs.outcomeName),
+          escapeCSV(obs.side),
+          escapeCSV(obs.price),
+          escapeCSV(obs.size),
+          escapeCSV(obs.totalValue),
+          escapeCSV(formatDate(obs.streamReceivedAt)),
+          escapeCSV(detectionSource),
+          // Bot Action
+          escapeCSV(botAction),
+          escapeCSV(skip?.reason ?? ""),
+          escapeCSV(skip?.details ? JSON.stringify(skip.details) : ""),
+          // Executed Trade Info
+          escapeCSV(exec?.id ?? ""),
+          escapeCSV(exec?.executedAt ? formatDate(exec.executedAt) : ""),
+          escapeCSV(exec?.orderId ?? ""),
+          escapeCSV(exec?.side ?? ""),
+          escapeCSV(exec?.requestedPrice ?? ""),
+          escapeCSV(exec?.executedPrice ?? ""),
+          escapeCSV(priceDiffAbsolute),
+          escapeCSV(priceDiffPercent),
+          escapeCSV(exec?.requestedSize ?? ""),
+          escapeCSV(exec?.executedSize ?? ""),
+          escapeCSV(fillRatePercent),
+          escapeCSV(exec?.slippage ?? ""),
+          escapeCSV(exec?.totalCost ?? ""),
+          escapeCSV(exec?.fees ?? ""),
+          escapeCSV(exec?.realizedPnl ?? ""),
+          escapeCSV(exec?.status ?? ""),
+          escapeCSV(exec?.executionLatencyMs ?? ""),
+          // Skip Trade Extra Info
+          escapeCSV(skip?.sourcePrice ?? ""),
+          escapeCSV(skip?.currentPrice ?? ""),
+          escapeCSV(skip?.priceDeviation ?? ""),
+          escapeCSV(skip?.thresholdAtTime ?? ""),
+        ];
+
+        rows.push(row);
+      }
+
+      // =========================================================================
+      // PART 2: Archived trades (if requested)
+      // =========================================================================
+      if (includeArchive) {
+        try {
+          // If filtering by watchedAddressId, first get the address string
+          let addressFilter: string | null = null;
+          if (watchedAddressId) {
+            const addrResult = await db
+              .select({ address: watchedAddresses.address })
+              .from(watchedAddresses)
+              .where(eq(watchedAddresses.id, watchedAddressId))
+              .limit(1);
+            if (addrResult.length > 0) {
+              addressFilter = addrResult[0].address;
+            }
+          }
+
+          // Build where clause for archived trades
+          const archiveWhereClause = addressFilter
+            ? and(
+                gte(tradeArchive.observedAt, since),
+                eq(tradeArchive.watchedAddress, addressFilter)
+              )
+            : gte(tradeArchive.observedAt, since);
+
+          const archivedTrades = await db
+            .select()
+            .from(tradeArchive)
+            .where(archiveWhereClause)
+            .orderBy(desc(tradeArchive.observedAt));
+
+          for (const arch of archivedTrades) {
+          // For archived trades, timing info may be limited
+          // botRecordedAt and botDecisionAt were added later, so older archives won't have them
+          const archBotRecordedAt = (arch as any).botRecordedAt;
+          const archBotDecisionAt = (arch as any).botDecisionAt;
+          
+          const archWhaleTime = arch.observedAt ? new Date(arch.observedAt).getTime() : null;
+          const archRecordedTime = archBotRecordedAt ? new Date(archBotRecordedAt).getTime() : null;
+          const archDecisionTime = archBotDecisionAt ? new Date(archBotDecisionAt).getTime() : null;
+          
+          const archDetectionDelay = archWhaleTime && archRecordedTime ? archRecordedTime - archWhaleTime : null;
+          const archDecisionDelay = archRecordedTime && archDecisionTime ? archDecisionTime - archRecordedTime : null;
+          const archTotalDelay = archWhaleTime && archDecisionTime ? archDecisionTime - archWhaleTime : null;
+
+          const row = [
+            // Archive Info
+            "true", // Is_Archived
+            escapeCSV(arch.sessionId), // Session_ID
+            // Mode
+            escapeCSV(arch.mode),
+            // Observed Trade Info
+            escapeCSV(arch.observedTradeId),
+            escapeCSV(formatDate(arch.observedAt)),
+            escapeCSV(archBotRecordedAt ? formatDate(archBotRecordedAt) : ""),
+            escapeCSV(archBotDecisionAt ? formatDate(archBotDecisionAt) : ""),
+            escapeCSV(archDetectionDelay ?? ""),
+            escapeCSV(archDecisionDelay ?? ""),
+            escapeCSV(archTotalDelay ?? ""),
+            escapeCSV(arch.sourceTradeId),
+            escapeCSV(arch.watchedAddress),
+            escapeCSV(arch.watchedAddressLabel),
+            "", // Wallet_Execution_Enabled (not stored in archive)
+            escapeCSV(arch.marketId),
+            escapeCSV(arch.marketSlug),
+            escapeCSV(arch.marketQuestion),
+            escapeCSV(arch.outcomeId),
+            escapeCSV(arch.outcomeName),
+            escapeCSV(arch.observedSide),
+            escapeCSV(arch.observedPrice),
+            escapeCSV(arch.observedSize),
+            escapeCSV(arch.observedTotalValue),
+            escapeCSV(formatDate(arch.streamReceivedAt)),
+            escapeCSV(arch.detectionSource),
+            // Bot Action
+            escapeCSV(arch.botAction),
+            escapeCSV(arch.skipReason ?? ""),
+            escapeCSV(arch.skipDetails ? JSON.stringify(arch.skipDetails) : ""),
+            // Executed Trade Info
+            escapeCSV(arch.executedTradeId ?? ""),
+            escapeCSV(arch.executedAt ? formatDate(arch.executedAt) : ""),
+            escapeCSV(arch.orderId ?? ""),
+            escapeCSV(arch.executedSide ?? ""),
+            escapeCSV(arch.requestedPrice ?? ""),
+            escapeCSV(arch.executedPrice ?? ""),
+            escapeCSV(arch.priceDiffAbsolute ?? ""),
+            escapeCSV(arch.priceDiffPercent ?? ""),
+            escapeCSV(arch.requestedSize ?? ""),
+            escapeCSV(arch.executedSize ?? ""),
+            escapeCSV(arch.fillRatePercent ?? ""),
+            escapeCSV(arch.slippage ?? ""),
+            escapeCSV(arch.totalCost ?? ""),
+            escapeCSV(arch.fees ?? ""),
+            escapeCSV(arch.realizedPnl ?? ""),
+            escapeCSV(arch.executionStatus ?? ""),
+            escapeCSV(arch.executionLatencyMs ?? ""),
+            // Skip Trade Extra Info
+            escapeCSV(arch.skipSourcePrice ?? ""),
+            escapeCSV(arch.skipCurrentPrice ?? ""),
+            escapeCSV(arch.skipPriceDeviation ?? ""),
+            escapeCSV(arch.skipThreshold ?? ""),
+          ];
+
+          rows.push(row);
+        }
+        } catch (archiveError) {
+          // Log but don't fail - archive might not exist or be empty
+          console.warn("Warning: Could not fetch archived trades:", archiveError);
+        }
+      }
+
+      // Convert to CSV string
+      const csvContent = rows.map((row) => row.join(",")).join("\n");
+
+      // Return as downloadable CSV using Hono's response
+      const filename = `polybot_trades_export_${new Date().toISOString().slice(0, 10)}.csv`;
+
+      c.header("Content-Type", "text/csv; charset=utf-8");
+      c.header("Content-Disposition", `attachment; filename="${filename}"`);
+      return c.body(csvContent);
+    } catch (error) {
+      console.error("Error exporting trades CSV:", error);
+      return c.json({ success: false, error: "Failed to export trades" }, 500);
+    }
+  }
+);
 
 export default app;
 

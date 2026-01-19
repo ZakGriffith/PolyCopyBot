@@ -62,6 +62,7 @@ export interface GlobalPnl {
   unrealizedPnl: string;
   totalPnl: string;
   openPositionsCount: number;
+  openPositionsCost?: string;
   totalTradesCount: number;
   addressesCount: number;
 }
@@ -92,6 +93,27 @@ export interface SystemStatus {
   globalPnl: GlobalPnl;
   rateLimiterStatus: { read: number; trade: number };
   rateLimiterDetailed: { read: RateLimiterDetail; trade: RateLimiterDetail };
+  tradeStream?: {
+    enabled: boolean;
+    connected: boolean;
+    reconnectAttempt: number;
+    lastMessageAt: string | null;
+    lastSubscribedAt: string | null;
+    assetsCount: number;
+    latency?: {
+      avgMs: number;
+      p50Ms: number;
+      p90Ms: number;
+      p95Ms: number;
+      count: number;
+      lastStreamReceivedAt: string | null;
+    };
+  };
+  watcher?: {
+    isRunning: boolean;
+    startedAt: string | null;
+    uptimeMs: number | null;
+  };
   recentErrorsCount: number;
   positionSizing?: PositionSizing;
 }
@@ -114,6 +136,10 @@ export interface ExecutedTrade {
   executionLatencyMs: number | null;
   signalLatencyMs?: number | null;
   executedAt: string | null;
+  position?: {
+    averageEntryPrice: string | null;
+    isOpen: boolean | null;
+  };
   watchedAddress?: {
     id: string;
     address: string;
@@ -134,7 +160,10 @@ export interface SkippedTrade {
   sourcePrice: string;
   currentPrice: string | null;
   priceDeviation: string | null;
+  thresholdAtTime: string | null;
   createdAt: string;
+  whaleTradeAt: string | null;
+  attemptDelayMs: number | null;
   watchedAddress?: {
     id: string;
     address: string;
@@ -143,6 +172,7 @@ export interface SkippedTrade {
   };
   observedTrade?: {
     marketId: string;
+    marketSlug: string | null;
     marketQuestion: string | null;
     outcomeName: string | null;
     side: string;
@@ -281,7 +311,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
       if (data.success) {
         set({ status: data.data });
       }
-    } catch (error) {
+    } catch {
       console.error("Failed to fetch status:", error);
     }
   },
@@ -298,7 +328,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         const errorMsg = typeof data.error === "string" ? data.error : "Failed to fetch addresses";
         set({ error: errorMsg, isLoading: false });
       }
-    } catch (error) {
+    } catch {
       set({ error: "Failed to fetch addresses", isLoading: false });
     }
   },
@@ -336,7 +366,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
           });
         }
       }
-    } catch (error) {
+    } catch {
       console.error("Failed to fetch trades:", error);
       set({ isLoadingTrades: false, isLoadingMore: false });
     }
@@ -375,7 +405,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
           });
         }
       }
-    } catch (error) {
+    } catch {
       console.error("Failed to fetch skipped trades:", error);
       set({ isLoadingTrades: false, isLoadingMore: false });
     }
@@ -416,7 +446,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
           });
         }
       }
-    } catch (error) {
+    } catch {
       console.error("Failed to fetch observed trades:", error);
       set({ isLoadingTrades: false, isLoadingMore: false });
     }
@@ -430,7 +460,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
       if (data.success) {
         set({ pendingIntents: data.data });
       }
-    } catch (error) {
+    } catch {
       console.error("Failed to fetch pending intents:", error);
     }
   },
@@ -484,7 +514,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
           : data.error?.issues?.[0]?.message || "Failed to add address";
         set({ error: errorMsg, isLoading: false });
       }
-    } catch (error) {
+    } catch {
       set({ error: "Failed to add address", isLoading: false });
     }
   },
@@ -504,7 +534,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         const errorMsg = typeof data.error === "string" ? data.error : "Failed to update address";
         set({ error: errorMsg });
       }
-    } catch (error) {
+    } catch {
       set({ error: "Failed to update address" });
     }
   },
@@ -522,7 +552,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         const errorMsg = typeof data.error === "string" ? data.error : "Failed to remove address";
         set({ error: errorMsg });
       }
-    } catch (error) {
+    } catch {
       set({ error: "Failed to remove address" });
     }
   },
@@ -541,7 +571,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         const errorMsg = typeof data.error === "string" ? data.error : "Failed to toggle kill switch";
         set({ error: errorMsg });
       }
-    } catch (error) {
+    } catch {
       set({ error: "Failed to toggle kill switch" });
     }
   },
@@ -563,7 +593,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         set({ error: errorMsg });
         return { success: false, error: errorMsg };
       }
-    } catch (error) {
+    } catch {
       const errorMsg = "Failed to update settings";
       set({ error: errorMsg });
       return { success: false, error: errorMsg };
@@ -571,10 +601,14 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
   },
 
   // Reset dry run - clear all trade data
-  resetDryRun: async () => {
+  // Returns { success, archiveFailed?, tradeCount?, message? } for UI to handle
+  resetDryRun: async (force = false) => {
     set({ isLoading: true, error: null });
     try {
-      const res = await fetch(`${API_URL}/api/system/reset`, {
+      const url = force 
+        ? `${API_URL}/api/system/reset?force=true`
+        : `${API_URL}/api/system/reset`;
+      const res = await fetch(url, {
         method: "POST",
       });
       const data = await res.json();
@@ -584,12 +618,26 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         await get().fetchAddresses();
         await get().fetchExecutedTrades();
         set({ isLoading: false });
+        return { success: true, sessionId: data.sessionId, archivedCount: data.archivedCount };
       } else {
+        // Check if this is an archive failure (needs user decision)
+        if (data.archiveFailed) {
+          set({ isLoading: false });
+          return { 
+            success: false, 
+            archiveFailed: true, 
+            tradeCount: data.tradeCount,
+            error: data.error,
+            message: data.message 
+          };
+        }
         const errorMsg = typeof data.error === "string" ? data.error : "Failed to reset";
         set({ error: errorMsg, isLoading: false });
+        return { success: false, error: errorMsg };
       }
-    } catch (error) {
+    } catch {
       set({ error: "Failed to reset dry run", isLoading: false });
+      return { success: false, error: "Failed to reset dry run" };
     }
   },
 
@@ -609,7 +657,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         const errorMsg = typeof data.error === "string" ? data.error : "Failed to reset Trading Base P/L";
         set({ error: errorMsg, isLoading: false });
       }
-    } catch (error) {
+    } catch {
       set({ error: "Failed to reset Trading Base P/L", isLoading: false });
     }
   },

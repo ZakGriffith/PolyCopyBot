@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { useCopyBotStore } from "../_store";
 import { API_URL } from "../_utils/apiUrl";
 
@@ -73,6 +74,8 @@ export function StatsCards() {
   const [loadingFailedJobs, setLoadingFailedJobs] = useState(false);
 
   const globalPnl = status?.globalPnl;
+  const tradeStream = status?.tradeStream;
+  const watcher = status?.watcher;
   const totalPnl = parseFloat(globalPnl?.totalPnl || "0");
   const realizedPnl = parseFloat(globalPnl?.realizedPnl || "0");
   const unrealizedPnl = parseFloat(globalPnl?.unrealizedPnl || "0");
@@ -89,6 +92,25 @@ export function StatsCards() {
     if (value > 0) return "text-emerald-400";
     if (value < 0) return "text-red-400";
     return "text-slate-400";
+  };
+
+  const formatUptime = (ms: number | null | undefined): string => {
+    if (!ms) return "—";
+    const seconds = Math.floor(ms / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    const days = Math.floor(hours / 24);
+
+    if (days > 0) {
+      return `${days}d ${hours % 24}h ${minutes % 60}m`;
+    }
+    if (hours > 0) {
+      return `${hours}h ${minutes % 60}m`;
+    }
+    if (minutes > 0) {
+      return `${minutes}m ${seconds % 60}s`;
+    }
+    return `${seconds}s`;
   };
 
   const fetchErrors = async () => {
@@ -149,8 +171,14 @@ export function StatsCards() {
     fetchFailedJobs();
   };
 
+  const formatOptionalTime = (value?: string | null) => {
+    if (!value) return "never";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "unknown" : date.toLocaleTimeString();
+  };
+
   return (
-    <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+    <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
       {/* Wallet & Portfolio Overview */}
       <div className={`bg-slate-900/50 backdrop-blur border rounded-xl p-4 ${
         status?.settings?.dryRunMode ? "border-amber-600/50" : "border-indigo-700/50"
@@ -201,6 +229,12 @@ export function StatsCards() {
               <div className="text-amber-400/80 text-center">
                 Simulated trades only
               </div>
+              {watcher?.isRunning && watcher.uptimeMs && (
+                <div className="flex justify-between mt-1.5 text-slate-500">
+                  <span>Uptime:</span>
+                  <span className="text-slate-400 font-mono">{formatUptime(watcher.uptimeMs)}</span>
+                </div>
+              )}
             </div>
           </>
         ) : (
@@ -237,6 +271,12 @@ export function StatsCards() {
                   ${status?.positionSizing?.maxPerMarket?.toFixed(2) ?? "5.00"} ({status?.positionSizing?.maxMarketPercent ?? 5}%)
                 </span>
               </div>
+              {watcher?.isRunning && watcher.uptimeMs && (
+                <div className="flex justify-between mt-1">
+                  <span className="text-slate-500">Uptime:</span>
+                  <span className="text-slate-400 font-mono">{formatUptime(watcher.uptimeMs)}</span>
+                </div>
+              )}
             </div>
           </>
         )}
@@ -388,6 +428,47 @@ export function StatsCards() {
           </button>
         </div>
       </div>
+
+      {/* Trade Stream - only show when enabled */}
+      {tradeStream?.enabled && (
+        <Link
+          href="/copybot/stream"
+          className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4 hover:border-indigo-600/60 transition-colors"
+        >
+          <div className="text-slate-400 text-sm font-medium mb-1">Trade Stream</div>
+          <div className={`text-2xl font-bold ${tradeStream.connected ? "text-emerald-400" : "text-red-400"}`}>
+            {tradeStream.connected ? "Live" : "Offline"}
+          </div>
+          <div className="mt-1 text-xs space-y-0.5">
+            <div className="flex justify-between">
+              <span className="text-slate-500">Assets:</span>
+              <span className="text-slate-300 font-mono">{tradeStream.assetsCount}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Last msg:</span>
+              <span className="text-slate-400">{formatOptionalTime(tradeStream.lastMessageAt)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Subscribed:</span>
+              <span className="text-slate-400">{formatOptionalTime(tradeStream.lastSubscribedAt)}</span>
+            </div>
+          </div>
+          {tradeStream.latency && tradeStream.latency.count > 0 && (
+            <div className="mt-2 pt-2 border-t border-slate-700/50 text-xs space-y-0.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Avg:</span>
+                <span className="text-slate-300 font-mono">{Math.round(tradeStream.latency.avgMs)}ms</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">P50/P90:</span>
+                <span className="text-slate-300 font-mono">
+                  {Math.round(tradeStream.latency.p50Ms)} / {Math.round(tradeStream.latency.p90Ms)}ms
+                </span>
+              </div>
+            </div>
+          )}
+        </Link>
+      )}
 
       {/* Errors Modal */}
       {showErrorsModal && (

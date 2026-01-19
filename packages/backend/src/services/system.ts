@@ -196,12 +196,12 @@ export class SystemService {
     }
 
     // Account balance depends on mode:
-    // - Dry-run: use configured/saved simulated balance (stable, deterministic)
+    // - Dry-run: use configured simulated balance (stable, deterministic)
     // - Live: use actual USDC.e balance from chain (cached)
     const isDryRun = settings.dry_run_mode === true;
-    const accountBalance = isDryRun
-      ? Number(settings.account_balance) || config.positionSizing.accountBalance
-      : await this.getOnChainUsdcBalance();
+    const dryRunStartBalance =
+      config.positionSizing.dryRunStartBalance ?? config.positionSizing.accountBalance;
+    const accountBalance = isDryRun ? dryRunStartBalance : await this.getOnChainUsdcBalance();
 
     return {
       killSwitchActive: settings.kill_switch_active === true,

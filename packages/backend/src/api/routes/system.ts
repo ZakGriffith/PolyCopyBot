@@ -2,12 +2,14 @@ import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { getSystemService } from "../../services/system.js";
+import { getTradeStreamService } from "../../services/trade-stream.js";
 import { getPolymarketClient } from "../../services/polymarket-client.js";
 import { getWatcherService } from "../../services/watcher.js";
 import { getExecutorService } from "../../services/executor.js";
 import { getRedeemerService } from "../../services/redeemer.js";
 import { SystemSettingsSchema } from "../../types/index.js";
 import { db } from "../../db/index.js";
+import { Queue } from "bullmq";
 import {
   executedTrades,
   observedTrades,
@@ -36,6 +38,8 @@ app.get("/status", async (c) => {
     const globalPnl = await system.calculateGlobalPnl();
     const rateLimiterStatus = polymarket.getRateLimiterStatus();
     const rateLimiterDetailed = polymarket.getDetailedRateLimiterStatus();
+    const tradeStream = getTradeStreamService().getStatus();
+    const watcherStatus = getWatcherService().getStatus();
 
     // Count recent errors
     const hourAgo = new Date(Date.now() - 3600000).toISOString();
@@ -54,6 +58,27 @@ app.get("/status", async (c) => {
       .from(positions);
     const totalRealizedPnl = parseFloat(pnlResult[0]?.total || "0");
 
+    const streamLatency = await db
+      .select({
+        avgMs: sql<number>`avg(extract(epoch from (${observedTrades.streamReceivedAt} - ${observedTrades.executedAt})) * 1000)`,
+        p50Ms: sql<number>`percentile_disc(0.5) within group (order by extract(epoch from (${observedTrades.streamReceivedAt} - ${observedTrades.executedAt})) * 1000)`,
+        p90Ms: sql<number>`percentile_disc(0.9) within group (order by extract(epoch from (${observedTrades.streamReceivedAt} - ${observedTrades.executedAt})) * 1000)`,
+        p95Ms: sql<number>`percentile_disc(0.95) within group (order by extract(epoch from (${observedTrades.streamReceivedAt} - ${observedTrades.executedAt})) * 1000)`,
+        count: sql<number>`count(*)`,
+        lastAt: sql<string | null>`max(${observedTrades.streamReceivedAt})`,
+      })
+      .from(observedTrades)
+      .where(sql`${observedTrades.streamReceivedAt} IS NOT NULL AND ${observedTrades.executedAt} >= now() - interval '24 hours'`);
+
+    const streamLatencyStats = {
+      avgMs: Number(streamLatency[0]?.avgMs ?? 0),
+      p50Ms: Number(streamLatency[0]?.p50Ms ?? 0),
+      p90Ms: Number(streamLatency[0]?.p90Ms ?? 0),
+      p95Ms: Number(streamLatency[0]?.p95Ms ?? 0),
+      count: Number(streamLatency[0]?.count ?? 0),
+      lastStreamReceivedAt: streamLatency[0]?.lastAt ?? null,
+    };
+
     return c.json({
       success: true,
       data: {
@@ -61,6 +86,11 @@ app.get("/status", async (c) => {
         globalPnl,
         rateLimiterStatus,
         rateLimiterDetailed,
+        tradeStream: {
+          ...tradeStream,
+          latency: streamLatencyStats,
+        },
+        watcher: watcherStatus,
         recentErrorsCount: Number(recentErrors[0]?.count || 0),
         // Position sizing uses actual wallet balance (not reduced by P/L)
         positionSizing: {
@@ -82,6 +112,25 @@ app.get("/status", async (c) => {
     );
   }
 });
+
+/**
+ * GET /system/trade-stream/events
+ * Recent trade events observed from the realtime stream (in-memory).
+ */
+app.get(
+  "/trade-stream/events",
+  zValidator(
+    "query",
+    z.object({
+      limit: z.coerce.number().min(1).max(200).default(50),
+    })
+  ),
+  async (c) => {
+    const { limit } = c.req.valid("query");
+    const events = getTradeStreamService().getRecentTrades(limit);
+    return c.json({ success: true, data: events });
+  }
+);
 
 /**
  * GET /system/pnl-by-period
@@ -869,11 +918,18 @@ app.post(
 /**
  * POST /system/reset
  * Reset all dry run data (trades, positions, intents)
+ * Archives all trade data before clearing for historical analysis
  * Keeps watched addresses but clears their trade history
  * ONLY works in dry run mode for safety
+ * 
+ * Query params:
+ *   - force: if "true", proceed with reset even if archiving fails
  */
 app.post("/reset", async (c) => {
   try {
+    // Check if this is a forced reset (skip archive failure check)
+    const forceReset = c.req.query("force") === "true";
+
     // Safety check: Only allow reset in dry run mode
     const settings = await system.getSettings();
     if (!settings.dryRunMode) {
@@ -886,40 +942,223 @@ app.post("/reset", async (c) => {
     // Snapshot current settings so reset never reverts them to defaults.
     // (We intentionally keep tradingBasePnlOffset reset to 0.)
     const settingsSnapshot = settings;
+    const resetAccountBalance = config.positionSizing.dryRunStartBalance ?? config.positionSizing.accountBalance;
 
     const watcher = getWatcherService();
     const executor = getExecutorService();
+    const warnings: string[] = [];
 
     // Stop services temporarily
-    await watcher.stop();
-    await executor.stop();
+    try {
+      await watcher.stop();
+    } catch (error) {
+      warnings.push("Failed to stop watcher");
+      console.warn("[System] Reset warning: failed to stop watcher", error);
+    }
+    try {
+      await executor.stop();
+    } catch (error) {
+      warnings.push("Failed to stop executor");
+      console.warn("[System] Reset warning: failed to stop executor", error);
+    }
 
     // Clear Polymarket client cache (prevents stale market metadata)
     polymarket.clearCache();
     console.log("[System] Cleared Polymarket cache");
 
-    // Import tables for truncation
+    // Import tables
     const { 
       observedTrades, 
       executionIntents, 
       executedTrades, 
       skippedTrades, 
       positions,
-      pnlSnapshots
+      pnlSnapshots,
+      tradeArchive,
+      watchedAddresses,
+      systemState
     } = await import("../../db/schema.js");
 
-    // Clear Redis queue
-    const { Queue } = await import("bullmq");
-    const { config } = await import("../../config/index.js");
-    const queue = new Queue("execution", { connection: { url: config.redis.url } });
-    await queue.obliterate({ force: true });
-    await queue.close();
+    // =========================================================================
+    // ARCHIVE TRADE DATA BEFORE CLEARING
+    // =========================================================================
+    const sessionId = `session_${Date.now()}`;
+    const mode = settings.dryRunMode ? "DRY_RUN" : "LIVE";
+    let archivedCount = 0;
 
-    // Truncate trade-related tables
-    await db.execute(sql`TRUNCATE observed_trades, execution_intents, executed_trades, skipped_trades, positions, pnl_snapshots CASCADE`);
+    console.log(`[System] Archiving trade data to session: ${sessionId}`);
+
+    try {
+      // Fetch all observed trades with their related data
+      const allObserved = await db
+        .select({
+          observed: observedTrades,
+          address: {
+            address: watchedAddresses.address,
+            label: watchedAddresses.label,
+          },
+        })
+        .from(observedTrades)
+        .leftJoin(watchedAddresses, eq(observedTrades.watchedAddressId, watchedAddresses.id));
+
+      // Fetch all executed and skipped trades
+      const allExecuted = await db.select().from(executedTrades);
+      const allSkipped = await db.select().from(skippedTrades);
+
+      // Create lookup maps
+      const executedMap = new Map(allExecuted.map((e) => [e.observedTradeId, e]));
+      const skippedMap = new Map(allSkipped.map((s) => [s.observedTradeId, s]));
+
+      // Archive each observed trade with its outcome
+      const archiveRows = [];
+      for (const { observed: obs, address } of allObserved) {
+        const exec = executedMap.get(obs.id);
+        const skip = skippedMap.get(obs.id);
+
+        let botAction = "NO_ACTION";
+        if (exec) botAction = "EXECUTED";
+        else if (skip) botAction = "SKIPPED";
+
+        // Calculate price differences if executed
+        let priceDiffAbsolute: string | null = null;
+        let priceDiffPercent: string | null = null;
+        let fillRatePercent: string | null = null;
+
+        if (exec && exec.executedPrice) {
+          const obsPrice = parseFloat(String(obs.price));
+          const execPrice = parseFloat(String(exec.executedPrice));
+          const reqSize = parseFloat(String(exec.requestedSize));
+          const execSize = exec.executedSize ? parseFloat(String(exec.executedSize)) : reqSize;
+
+          priceDiffAbsolute = (execPrice - obsPrice).toFixed(8);
+          priceDiffPercent = obsPrice > 0 ? (((execPrice - obsPrice) / obsPrice) * 100).toFixed(6) : null;
+          fillRatePercent = reqSize > 0 ? ((execSize / reqSize) * 100).toFixed(6) : null;
+        }
+
+        // Determine actual mode from orderId
+        let actualMode = mode;
+        if (exec && exec.orderId) {
+          actualMode = exec.orderId.startsWith("dry-run-") ? "DRY_RUN" : "LIVE";
+        }
+
+        archiveRows.push({
+          sessionId,
+          mode: actualMode,
+          watchedAddress: address?.address ?? "unknown",
+          watchedAddressLabel: address?.label,
+          observedTradeId: obs.id,
+          sourceTradeId: obs.sourceTradeId,
+          observedAt: obs.executedAt ?? obs.createdAt,
+          marketId: obs.marketId,
+          marketSlug: obs.marketSlug,
+          marketQuestion: obs.marketQuestion,
+          outcomeId: obs.outcomeId,
+          outcomeName: obs.outcomeName,
+          observedSide: obs.side,
+          observedPrice: obs.price,
+          observedSize: obs.size,
+          observedTotalValue: obs.totalValue,
+          detectionSource: obs.streamReceivedAt ? "STREAM" : "POLL",
+          streamReceivedAt: obs.streamReceivedAt,
+          botRecordedAt: obs.createdAt, // When bot recorded the observation
+          botDecisionAt: exec?.createdAt ?? skip?.createdAt, // When bot decided to execute/skip
+          botAction,
+          skipReason: skip?.reason,
+          skipDetails: skip?.details,
+          skipSourcePrice: skip?.sourcePrice,
+          skipCurrentPrice: skip?.currentPrice,
+          skipPriceDeviation: skip?.priceDeviation,
+          skipThreshold: skip?.thresholdAtTime,
+          executedTradeId: exec?.id,
+          orderId: exec?.orderId,
+          executedAt: exec?.executedAt,
+          executedSide: exec?.side,
+          requestedPrice: exec?.requestedPrice,
+          executedPrice: exec?.executedPrice,
+          requestedSize: exec?.requestedSize,
+          executedSize: exec?.executedSize,
+          slippage: exec?.slippage,
+          totalCost: exec?.totalCost,
+          fees: exec?.fees,
+          realizedPnl: exec?.realizedPnl,
+          executionStatus: exec?.status,
+          executionLatencyMs: exec?.executionLatencyMs,
+          priceDiffAbsolute,
+          priceDiffPercent,
+          fillRatePercent,
+        });
+      }
+
+      // Batch insert archive rows
+      if (archiveRows.length > 0) {
+        // Insert in batches of 500 to avoid query size limits
+        const batchSize = 500;
+        for (let i = 0; i < archiveRows.length; i += batchSize) {
+          const batch = archiveRows.slice(i, i + batchSize);
+          await db.insert(tradeArchive).values(batch);
+        }
+        archivedCount = archiveRows.length;
+        console.log(`[System] Archived ${archivedCount} trades to session ${sessionId}`);
+      }
+    } catch (archiveError) {
+      const errorMessage = archiveError instanceof Error ? archiveError.message : "Unknown archive error";
+      console.error("[System] Archive failed:", archiveError);
+      
+      // If not forced, return error and ask user what to do
+      if (!forceReset) {
+        // Restart services before returning error
+        try { await watcher.start(); } catch { /* ignore */ }
+        try { await executor.start(); } catch { /* ignore */ }
+        
+        return c.json({
+          success: false,
+          archiveFailed: true,
+          error: `Failed to archive trade data: ${errorMessage}`,
+          tradeCount: await db.select({ count: sql<number>`count(*)` }).from(observedTrades).then(r => Number(r[0]?.count || 0)),
+          message: "Archive failed. You can either cancel the reset to manually backup your data, or force the reset to proceed without archiving (data will be lost).",
+        }, 500);
+      }
+      
+      // Force reset requested - continue but add warning
+      warnings.push(`Archive failed (forced reset): ${errorMessage}`);
+    }
+
+    // =========================================================================
+    // CLEAR ACTIVE TRADE DATA
+    // =========================================================================
+
+    // Clear Redis queue
+    const queue = new Queue("execution", { connection: { url: config.redis.url } });
+    try {
+      await queue.obliterate({ force: true });
+    } catch (error) {
+      warnings.push("Failed to clear execution queue");
+      console.warn("[System] Reset warning: failed to clear execution queue", error);
+    } finally {
+      try {
+        await queue.close();
+      } catch (error) {
+        warnings.push("Failed to close execution queue");
+        console.warn("[System] Reset warning: failed to close execution queue", error);
+      }
+    }
+
+    // Truncate trade-related tables (fallback to DELETE if TRUNCATE is not permitted)
+    let usedDeleteFallback = false;
+    try {
+      await db.execute(sql`TRUNCATE observed_trades, execution_intents, executed_trades, skipped_trades, positions, pnl_snapshots CASCADE`);
+    } catch (truncateError) {
+      usedDeleteFallback = true;
+      console.warn("[System] TRUNCATE failed, falling back to DELETE for reset:", truncateError);
+      await db.execute(sql`DELETE FROM executed_trades`);
+      await db.execute(sql`DELETE FROM skipped_trades`);
+      await db.execute(sql`DELETE FROM execution_intents`);
+      await db.execute(sql`DELETE FROM observed_trades`);
+      await db.execute(sql`DELETE FROM positions`);
+      await db.execute(sql`DELETE FROM pnl_snapshots`);
+    }
 
     // Reset last observed trade IDs for all addresses
-    const { watchedAddresses, systemState } = await import("../../db/schema.js");
     await db
       .update(watchedAddresses)
       .set({ 
@@ -943,28 +1182,48 @@ app.post("/reset", async (c) => {
     }
 
     // Re-apply settings (except Trading Base offset) to ensure reset never wipes user config.
+    // Force a paused state after reset so no new trades re-populate P/L until you resume.
     await system.updateSettings(
       {
         ...settingsSnapshot,
         tradingBasePnlOffset: 0,
+        // Reset simulated wallet balance for dry-run starts.
+        accountBalance: resetAccountBalance,
+        killSwitchActive: true,
+        globalExecutionEnabled: false,
       },
       "reset"
     );
 
     // Restart services
-    await watcher.start();
-    await executor.start();
+    try {
+      await watcher.start();
+    } catch (error) {
+      warnings.push("Failed to start watcher");
+      console.warn("[System] Reset warning: failed to start watcher", error);
+    }
+    try {
+      await executor.start();
+    } catch (error) {
+      warnings.push("Failed to start executor");
+      console.warn("[System] Reset warning: failed to start executor", error);
+    }
 
-    console.log("[System] Reset completed - all trade data cleared");
+    console.log("[System] Reset completed - all trade data cleared and archived");
 
     return c.json({
       success: true,
-      message: "Dry run reset complete. All trades, positions, and history cleared. Settings preserved.",
+      message: `Reset complete. ${archivedCount} trades archived to session ${sessionId}. Active data cleared. Settings preserved.`,
+      sessionId,
+      archivedCount,
+      usedDeleteFallback,
+      warnings: warnings.length > 0 ? warnings : undefined,
     });
   } catch (error) {
     console.error("Error resetting system:", error);
+    const message = error instanceof Error ? error.message : "Failed to reset system";
     return c.json(
-      { success: false, error: "Failed to reset system" },
+      { success: false, error: message },
       500
     );
   }

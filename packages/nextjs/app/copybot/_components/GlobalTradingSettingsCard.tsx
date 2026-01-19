@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useCopyBotStore } from "../_store";
+import { API_URL } from "../_utils/apiUrl";
 
 type BuySizingMode = "TARGET_SPEND" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
 type SellSizingMode = "PROPORTIONAL" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
@@ -16,6 +17,7 @@ export function GlobalTradingSettingsCard() {
 
   // Core global knobs (the ones that create the most confusion vs per-wallet)
   const [buyEnabled, setBuyEnabled] = useState<boolean>(s?.buyEnabled ?? true);
+  const [dryRunMode, setDryRunMode] = useState<boolean>(s?.dryRunMode ?? true);
   const [buySizingMode, setBuySizingMode] = useState<BuySizingMode>((s?.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE");
   const [sellSizingMode, setSellSizingMode] = useState<SellSizingMode>((s?.sellSizingMode as SellSizingMode) ?? "MIRROR_WHALE_SIZE");
 
@@ -46,10 +48,13 @@ export function GlobalTradingSettingsCard() {
 
   const [saveState, setSaveState] = useState<"idle" | "saving" | "success" | "error">("idle");
   const [saveMessage, setSaveMessage] = useState<string>("");
+  const [exportDays, setExportDays] = useState<number>(30);
+  const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
     if (!s) return;
     setBuyEnabled(s.buyEnabled ?? true);
+    setDryRunMode(s.dryRunMode ?? true);
     setBuySizingMode((s.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE");
     setSellSizingMode((s.sellSizingMode as SellSizingMode) ?? "MIRROR_WHALE_SIZE");
     setBuyTargetSpendUsd(s.buyTargetSpendUsd ?? 2);
@@ -88,52 +93,6 @@ export function GlobalTradingSettingsCard() {
     !Number.isFinite(maxMarketPercent) || maxMarketPercent < 0 || maxMarketPercent > maxMarketPercentLimit;
   const canSave = hasSettings && !isSaving && !maxMarketPercentError;
 
-  const dirty = useMemo(() => {
-    if (!s) return false;
-    return (
-      (s.buyEnabled ?? true) !== buyEnabled ||
-      (s.buySizingMode ?? "MIRROR_WHALE_SIZE") !== buySizingMode ||
-      (s.sellSizingMode ?? "MIRROR_WHALE_SIZE") !== sellSizingMode ||
-      (s.buyTargetSpendUsd ?? 2) !== buyTargetSpendUsd ||
-      (s.mirrorWhaleUsdPercent ?? 10) !== mirrorWhaleUsdPercent ||
-      (s.buyMaxAgeSeconds ?? 60) !== buyMaxAgeSeconds ||
-      (s.minSellShares ?? 0) !== minSellShares ||
-      (s.maxOpenPositions ?? 20) !== maxOpenPositions ||
-      (s.defaultPriceDeviationThreshold ?? 7) !== defaultPriceDeviationThreshold ||
-      (s.maxMarketPercent ?? 25) !== maxMarketPercent ||
-      (s.maxTradesPerMinute ?? 30) !== maxTradesPerMinute ||
-      (s.maxExposurePerMarket ?? 1000) !== maxExposurePerMarket ||
-      (s.takeProfitEnabled ?? false) !== takeProfitEnabled ||
-      (s.takeProfitThresholdPct ?? 20) !== takeProfitThresholdPct ||
-      (s.takeProfitMinSellPercent ?? 50) !== takeProfitMinSellPercent ||
-      (s.allowMarketSports ?? true) !== allowMarketSports ||
-      (s.allowMarketCrypto ?? true) !== allowMarketCrypto ||
-      (s.allowMarketPolitics ?? true) !== allowMarketPolitics ||
-      (s.allowMarketOther ?? true) !== allowMarketOther
-    );
-  }, [
-    s,
-    buyEnabled,
-    buySizingMode,
-    sellSizingMode,
-    buyTargetSpendUsd,
-    mirrorWhaleUsdPercent,
-    buyMaxAgeSeconds,
-    minSellShares,
-    maxOpenPositions,
-    defaultPriceDeviationThreshold,
-    maxMarketPercent,
-    maxTradesPerMinute,
-    maxExposurePerMarket,
-    takeProfitEnabled,
-    takeProfitThresholdPct,
-    takeProfitMinSellPercent,
-    allowMarketSports,
-    allowMarketCrypto,
-    allowMarketPolitics,
-    allowMarketOther,
-  ]);
-
   const onSave = async () => {
     setIsSaving(true);
     setSaveState("saving");
@@ -143,6 +102,7 @@ export function GlobalTradingSettingsCard() {
       const payload = {
         // Core
         buyEnabled,
+        dryRunMode,
         buySizingMode,
         sellSizingMode,
         buyTargetSpendUsd,
@@ -182,6 +142,31 @@ export function GlobalTradingSettingsCard() {
       }
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const onExportCSV = async () => {
+    setIsExporting(true);
+    try {
+      const url = `${API_URL}/api/trades/export/csv?days=${exportDays}`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error("Export failed");
+      }
+      const blob = await res.blob();
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = downloadUrl;
+      a.download = `polybot_trades_export_${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err) {
+      console.error("Export failed:", err);
+      alert("Failed to export trades. Please try again.");
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -291,6 +276,23 @@ export function GlobalTradingSettingsCard() {
                 <div
                   className={`w-5 h-5 rounded-full bg-white transform transition-transform ${
                     buyEnabled ? "translate-x-6" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="mt-4 flex items-center justify-between">
+              <div>
+                <div className="text-slate-200 text-sm font-medium">Dry Run Mode</div>
+                <div className="text-xs text-slate-500">When off, trades are live.</div>
+              </div>
+              <button
+                onClick={() => setDryRunMode(v => !v)}
+                className={`w-12 h-6 rounded-full transition-colors ${dryRunMode ? "bg-amber-500" : "bg-slate-600"}`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full bg-white transform transition-transform ${
+                    dryRunMode ? "translate-x-6" : "translate-x-0.5"
                   }`}
                 />
               </button>
@@ -577,6 +579,63 @@ export function GlobalTradingSettingsCard() {
                 ))}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Export Section */}
+      {hasSettings && (
+        <div className="mt-5 bg-slate-800/40 border border-slate-700/40 rounded-xl p-4">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="text-sm font-semibold text-white mb-1">Export Trade Data</div>
+              <p className="text-xs text-slate-400 leading-relaxed max-w-xl">
+                Download a comprehensive CSV containing all observed trades and what the bot did with each one.
+                Includes dry run vs. live mode, price differences, slippage, fill rates, skip reasons, and more.
+              </p>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-400">Days:</label>
+                <select
+                  value={exportDays}
+                  onChange={(e) => setExportDays(Number(e.target.value))}
+                  className="px-2 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-violet-500"
+                >
+                  <option value={7}>7</option>
+                  <option value={14}>14</option>
+                  <option value={30}>30</option>
+                  <option value={60}>60</option>
+                  <option value={90}>90</option>
+                  <option value={180}>180</option>
+                  <option value={365}>365</option>
+                </select>
+              </div>
+              <button
+                onClick={onExportCSV}
+                disabled={isExporting}
+                className="px-4 py-2 rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-semibold flex items-center gap-2"
+              >
+                {isExporting ? (
+                  <>
+                    <div className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                    Exporting…
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                    </svg>
+                    Export CSV
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+          <div className="mt-3 text-[11px] text-slate-500 leading-snug">
+            <span className="text-slate-300 font-medium">CSV includes:</span> Mode (DRY_RUN/LIVE), observed trade details (time, market, side, price, size),
+            bot action (EXECUTED/SKIPPED/NO_ACTION), skip reasons, executed trade details (requested vs. executed price/size),
+            price differences, fill rate %, slippage, latency, realized P/L, and more.
           </div>
         </div>
       )}

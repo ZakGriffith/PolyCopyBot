@@ -6,6 +6,12 @@ import { useRouter } from "next/navigation";
 
 import { API_URL } from "../_utils/apiUrl";
 
+interface ArchiveFailure {
+  tradeCount: number;
+  error: string;
+  message: string;
+}
+
 export function DashboardHeader() {
   const router = useRouter();
   const { status, toggleKillSwitch, resetDryRun, fetchStatus } = useCopyBotStore();
@@ -14,6 +20,8 @@ export function DashboardHeader() {
   const [showLiquidateConfirm, setShowLiquidateConfirm] = useState(false);
   const [isLiquidatingWallet, setIsLiquidatingWallet] = useState(false);
   const [showLiquidateWalletConfirm, setShowLiquidateWalletConfirm] = useState(false);
+  const [showArchiveFailureModal, setShowArchiveFailureModal] = useState(false);
+  const [archiveFailure, setArchiveFailure] = useState<ArchiveFailure | null>(null);
 
   const killSwitchActive = status?.settings.killSwitchActive ?? false;
   const dryRunMode = status?.settings.dryRunMode ?? true;
@@ -25,16 +33,24 @@ export function DashboardHeader() {
     try {
       const res = await fetch(`${API_URL}/api/positions/liquidate-all`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ redeemOnChain: true }),
       });
       const data = await res.json();
       if (data.success) {
+        const redeemLine =
+          data.redeemResult && typeof data.redeemResult.totalRedeemed === "number"
+            ? `\nRedeemed on-chain: ${data.redeemResult.totalRedeemed} (est. $${Number(
+                data.redeemResult.totalUsdcRedeemed || 0
+              ).toFixed(2)})`
+            : "";
         const errorLines =
           Array.isArray(data.errors) && data.errors.length > 0
             ? `\n\nErrors:\n- ${data.errors.slice(0, 10).join("\n- ")}${
                 data.errors.length > 10 ? `\n...and ${data.errors.length - 10} more` : ""
               }`
             : "";
-        alert(`✅ Liquidation queued!\n\n${data.message}${errorLines}`);
+        alert(`✅ Liquidation queued!\n\n${data.message}${redeemLine}${errorLines}`);
         fetchStatus(); // Refresh status
       } else {
         alert(`❌ Liquidation failed: ${data.error}`);
@@ -53,14 +69,20 @@ export function DashboardHeader() {
       const res = await fetch(`${API_URL}/api/positions/liquidate-wallet-holdings`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ priceBufferPercent: 2, redeemOnChain: false }),
+        body: JSON.stringify({ priceBufferPercent: 2, redeemOnChain: true }),
       });
       const data = await res.json();
 
       if (data.success) {
+        const redeemLine =
+          data.redeemResult && typeof data.redeemResult.totalRedeemed === "number"
+            ? `\nRedeemed on-chain: ${data.redeemResult.totalRedeemed} (est. $${Number(
+                data.redeemResult.totalUsdcRedeemed || 0
+              ).toFixed(2)})`
+            : "";
         const redeemHint =
           (data.redeemableCount || 0) > 0
-            ? `\n\nRedeemable winners detected: ${data.redeemableCount} (est. $${Number(data.totalRedeemableValue || 0).toFixed(2)}). To redeem on-chain, POST /api/system/redeem-onchain (kill switch can stay ON).`
+            ? `\n\nRedeemable winners detected: ${data.redeemableCount} (est. $${Number(data.totalRedeemableValue || 0).toFixed(2)}).`
             : "";
         const errorLines =
           Array.isArray(data.errors) && data.errors.length > 0
@@ -69,7 +91,7 @@ export function DashboardHeader() {
               }`
             : "";
         alert(
-          `✅ Wallet liquidation queued!\n\n${data.message}\nQueued: ${data.queued ?? 0}\nSellable: ${data.sellableCount ?? 0}\nRedeemable: ${data.redeemableCount ?? 0}${redeemHint}${errorLines}`
+          `✅ Wallet liquidation queued!\n\n${data.message}\nQueued: ${data.queued ?? 0}\nSellable: ${data.sellableCount ?? 0}\nRedeemable: ${data.redeemableCount ?? 0}${redeemLine}${redeemHint}${errorLines}`
         );
         fetchStatus();
       } else {
@@ -164,10 +186,23 @@ export function DashboardHeader() {
               alert("Reset is disabled in live mode to protect your real positions.");
               return;
             }
-            if (confirm("Reset dry run? This will clear all trades, positions, and history. Watched addresses will be kept.")) {
+            if (confirm("Reset dry run? This will archive all trades and then clear positions/history. Watched addresses will be kept.")) {
               setIsResetting(true);
-              await resetDryRun();
+              const result = await resetDryRun();
               setIsResetting(false);
+              
+              if (result.archiveFailed) {
+                // Show modal asking user what to do
+                setArchiveFailure({
+                  tradeCount: result.tradeCount || 0,
+                  error: result.error || "Unknown error",
+                  message: result.message || "Archive failed",
+                });
+                setShowArchiveFailureModal(true);
+              } else if (result.success) {
+                // Success - optionally show a brief confirmation
+                console.log(`Reset complete. Archived ${result.archivedCount} trades to session ${result.sessionId}`);
+              }
             }
           }}
           disabled={isResetting || !dryRunMode}
@@ -306,6 +341,64 @@ export function DashboardHeader() {
                 className="flex-1 px-4 py-2.5 bg-red-600 hover:bg-red-500 rounded-lg text-white font-semibold transition-colors"
               >
                 🔥 Liquidate wallet
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Archive Failure Modal */}
+      {showArchiveFailureModal && archiveFailure && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-amber-600/50 rounded-xl p-6 w-full max-w-lg">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="w-12 h-12 rounded-full bg-amber-500/20 flex items-center justify-center">
+                <svg className="w-6 h-6 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+              </div>
+              <div>
+                <h3 className="text-xl font-bold text-white">Archive Failed</h3>
+                <p className="text-slate-400 text-sm">Could not backup trade data before reset</p>
+              </div>
+            </div>
+            
+            <div className="bg-red-900/20 border border-red-700/30 rounded-lg p-4 mb-4">
+              <p className="text-red-300 text-sm font-mono break-all">{archiveFailure.error}</p>
+            </div>
+
+            <div className="bg-slate-800/50 rounded-lg p-4 mb-4">
+              <div className="flex justify-between text-sm">
+                <span className="text-slate-400">Trades at risk:</span>
+                <span className="text-amber-400 font-bold font-mono">{archiveFailure.tradeCount}</span>
+              </div>
+            </div>
+
+            <p className="text-slate-300 text-sm mb-6">
+              {archiveFailure.message}
+            </p>
+
+            <div className="flex flex-col gap-3">
+              <button
+                onClick={() => {
+                  setShowArchiveFailureModal(false);
+                  setArchiveFailure(null);
+                }}
+                className="w-full px-4 py-3 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-white font-semibold transition-colors"
+              >
+                ✓ Cancel Reset (Keep Data Safe)
+              </button>
+              <button
+                onClick={async () => {
+                  setShowArchiveFailureModal(false);
+                  setArchiveFailure(null);
+                  setIsResetting(true);
+                  await resetDryRun(true); // Force reset
+                  setIsResetting(false);
+                }}
+                className="w-full px-4 py-2.5 bg-red-600/80 hover:bg-red-600 rounded-lg text-white font-medium transition-colors"
+              >
+                ⚠️ Force Reset Anyway (Data Will Be Lost)
               </button>
             </div>
           </div>

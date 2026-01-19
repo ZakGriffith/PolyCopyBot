@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { config as dotenvConfig } from "dotenv";
+import path from "path";
+import { fileURLToPath } from "url";
 
-dotenvConfig();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenvConfig({ path: path.join(__dirname, "../../.env"), override: true });
 
 const envSchema = z.object({
   // Database
@@ -17,6 +20,7 @@ const envSchema = z.object({
   POLYMARKET_API_KEY: z.string().optional(),
   POLYMARKET_API_SECRET: z.string().optional(),
   POLYMARKET_API_PASSPHRASE: z.string().optional(),
+  POLYMARKET_WS_URL: z.string().url().default("wss://ws-subscriptions-clob.polymarket.com/ws/market"),
 
   // Execution Wallet
   EXECUTION_WALLET_ADDRESS: z.string().optional(),
@@ -38,32 +42,55 @@ const envSchema = z.object({
     .string()
     .transform((v) => v === "true")
     .default("true"),
-  MAX_TRADES_PER_MINUTE: z.coerce.number().default(20),
-  EXECUTOR_CONCURRENCY: z.coerce.number().min(1).max(20).default(2),
+  MAX_TRADES_PER_MINUTE: z.coerce.number().default(45),
+  EXECUTOR_CONCURRENCY: z.coerce.number().min(1).max(20).default(4),
   MAX_EXPOSURE_PER_MARKET: z.coerce.number().default(1000),
   MAX_OPEN_POSITIONS: z.coerce.number().default(50),
   DEFAULT_PERCENT_SCALE: z.coerce.number().min(1).max(100).default(100),
   DEFAULT_PRICE_DEVIATION_THRESHOLD: z.coerce.number().min(0).max(100).default(7),
+  EXECUTION_PRICE_MODE: z.enum(["SOURCE", "CURRENT", "MARKET"]).default("CURRENT"),
+  BUY_MAX_SLIPPAGE_PCT: z.coerce.number().min(0).max(100).default(15),
   
   // Side-based execution strategy (based on analysis: SELL signals have ~69% win rate, BUY only ~15%)
   SELL_DEVIATION_MULTIPLIER: z.coerce.number().min(0).max(5).default(2), // SELL threshold = BUY threshold * this (more lenient)
   BUY_SIZE_MULTIPLIER: z.coerce.number().min(0.1).max(3).default(1), // Reduce BUY size if performance is poor
 
   // Balance-based position sizing
-  ACCOUNT_BALANCE: z.coerce.number().default(100), // Starting balance in USD
+  ACCOUNT_BALANCE: z.coerce.number().default(500), // Starting balance in USD
+  DRY_RUN_START_BALANCE: z.coerce.number().default(500), // Reset value for dry-run wallet
   TRADE_PERCENT: z.coerce.number().min(0.1).max(100).default(2), // % of balance per trade
   MAX_MARKET_PERCENT: z.coerce.number().min(0.1).max(100).default(5), // Max % of balance per market
 
   // Rate Limits (conservative to share with other apps)
-  READ_RATE_LIMIT_PER_SECOND: z.coerce.number().default(3),
-  READ_RATE_LIMIT_PER_MINUTE: z.coerce.number().default(120),
-  TRADE_RATE_LIMIT_PER_SECOND: z.coerce.number().default(1),
-  TRADE_RATE_LIMIT_PER_MINUTE: z.coerce.number().default(20),
+  READ_RATE_LIMIT_PER_SECOND: z.coerce.number().default(8),
+  READ_RATE_LIMIT_PER_MINUTE: z.coerce.number().default(300),
+  TRADE_RATE_LIMIT_PER_SECOND: z.coerce.number().default(3),
+  TRADE_RATE_LIMIT_PER_MINUTE: z.coerce.number().default(60),
 
-  // Polling (slower to reduce API calls)
-  POLL_INTERVAL_MS: z.coerce.number().default(3000),
+  // Dry run controls
+  DRY_RUN_LIVE_PRICES: z
+    .string()
+    .transform((v) => v === "true")
+    .default("true"),
+  DRY_RUN_ENFORCE_BALANCE: z
+    .string()
+    .transform((v) => v === "true")
+    .default("true"),
+
+  // Polling (lower = faster copy trading, but more API calls)
+  POLL_INTERVAL_MS: z.coerce.number().default(500),
+  POLL_ADDRESS_CONCURRENCY: z.coerce.number().min(1).max(20).default(4),
   PRICE_CACHE_TTL_MS: z.coerce.number().default(2000),
   MARKET_CACHE_TTL_MS: z.coerce.number().default(300000),
+
+  // Trade stream (optional realtime feed)
+  TRADE_STREAM_ENABLED: z
+    .string()
+    .transform((v) => v === "true")
+    .default("false"),
+  TRADE_STREAM_LOOKBACK_MINUTES: z.coerce.number().min(1).max(1440).default(120),
+  TRADE_STREAM_MAX_ASSETS: z.coerce.number().min(1).max(1000).default(200),
+  TRADE_STREAM_REFRESH_MINUTES: z.coerce.number().min(1).max(1440).default(10),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -102,6 +129,7 @@ export const config = {
     apiKey: env.POLYMARKET_API_KEY,
     apiSecret: env.POLYMARKET_API_SECRET,
     apiPassphrase: env.POLYMARKET_API_PASSPHRASE,
+    wsUrl: env.POLYMARKET_WS_URL,
   },
 
   wallet: {
@@ -122,6 +150,10 @@ export const config = {
     maxOpenPositions: env.MAX_OPEN_POSITIONS,
     defaultPercentScale: env.DEFAULT_PERCENT_SCALE,
     defaultPriceDeviationThreshold: env.DEFAULT_PRICE_DEVIATION_THRESHOLD,
+    executionPriceMode: env.EXECUTION_PRICE_MODE,
+    buyMaxSlippagePct: env.BUY_MAX_SLIPPAGE_PCT,
+    dryRunLivePrices: env.DRY_RUN_LIVE_PRICES,
+    dryRunEnforceBalance: env.DRY_RUN_ENFORCE_BALANCE,
     // Side-based strategy (SELL signals perform better historically)
     sellDeviationMultiplier: env.SELL_DEVIATION_MULTIPLIER,
     buySizeMultiplier: env.BUY_SIZE_MULTIPLIER,
@@ -130,6 +162,7 @@ export const config = {
   // Balance-based position sizing
   positionSizing: {
     accountBalance: env.ACCOUNT_BALANCE,
+    dryRunStartBalance: env.DRY_RUN_START_BALANCE,
     tradePercent: env.TRADE_PERCENT,
     maxMarketPercent: env.MAX_MARKET_PERCENT,
   },
@@ -147,8 +180,17 @@ export const config = {
 
   polling: {
     intervalMs: env.POLL_INTERVAL_MS,
+    addressConcurrency: env.POLL_ADDRESS_CONCURRENCY,
     priceCacheTtlMs: env.PRICE_CACHE_TTL_MS,
     marketCacheTtlMs: env.MARKET_CACHE_TTL_MS,
+  },
+
+  tradeStream: {
+    enabled: env.TRADE_STREAM_ENABLED,
+    wsUrl: env.POLYMARKET_WS_URL,
+    assetLookbackMinutes: env.TRADE_STREAM_LOOKBACK_MINUTES,
+    maxAssets: env.TRADE_STREAM_MAX_ASSETS,
+    refreshMinutes: env.TRADE_STREAM_REFRESH_MINUTES,
   },
 } as const;
 

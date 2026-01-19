@@ -9,6 +9,7 @@ import { config } from "../../config/index.js";
 import Decimal from "decimal.js";
 import { Queue } from "bullmq";
 import { getOnChainRedeemerService } from "../../services/onchain-redeemer.js";
+import { getReconciliationService } from "../../services/reconciliation.js";
 
 const app = new Hono();
 const polymarket = getPolymarketClient();
@@ -255,11 +256,30 @@ app.post("/liquidate-all", async (c) => {
   })();
 
   const priceBufferPercent = Number(body?.priceBufferPercent ?? 0);
+  const redeemOnChain = body?.redeemOnChain === true;
   const bufferMultiplier = Number.isFinite(priceBufferPercent)
     ? Math.max(0, 1 - priceBufferPercent / 100)
     : 1;
 
   try {
+    let redeemResult: {
+      totalChecked: number;
+      totalRedeemed: number;
+      totalUsdcRedeemed: number;
+    } | null = null;
+    let reconcileResult: { closed: number; missingOnChain: number; errors: string[] } | null = null;
+
+    if (redeemOnChain) {
+      try {
+        const redeemer = getOnChainRedeemerService();
+        redeemResult = await redeemer.redeemAllWinningPositions();
+        const reconciler = getReconciliationService();
+        reconcileResult = await reconciler.autoCloseMissingOnChain();
+      } catch (error: any) {
+        console.warn("[Positions] On-chain redeem failed:", error);
+      }
+    }
+
     const openPositions = await db
       .select()
       .from(positions)
@@ -270,6 +290,8 @@ app.post("/liquidate-all", async (c) => {
         success: true,
         message: "No open positions to liquidate",
         queued: 0,
+        redeemResult,
+        reconcileResult,
         errors: [],
       });
     }
@@ -374,6 +396,8 @@ app.post("/liquidate-all", async (c) => {
       success: true,
       message: `Queued ${queued} liquidation orders`,
       queued,
+      redeemResult,
+      reconcileResult,
       errors,
     });
   } catch (error) {
@@ -400,7 +424,7 @@ app.post(
   ),
   async (c) => {
     try {
-      const { priceBufferPercent } = c.req.valid("json");
+      const { priceBufferPercent, redeemOnChain } = c.req.valid("json");
       const bufferMultiplier = Math.max(0, 1 - priceBufferPercent / 100);
 
       const executionWallet = await getOrCreateExecutionWalletRow();
@@ -429,6 +453,24 @@ app.post(
       );
 
       if (sellable.length === 0) {
+        let redeemResult: {
+          totalChecked: number;
+          totalRedeemed: number;
+          totalUsdcRedeemed: number;
+        } | null = null;
+        let reconcileResult: { closed: number; missingOnChain: number; errors: string[] } | null = null;
+
+        if (redeemOnChain === true && redeemableCount > 0) {
+          try {
+            const onChainRedeemer = getOnChainRedeemerService();
+            redeemResult = await onChainRedeemer.redeemAllWinningPositions(walletAddress);
+            const reconciler = getReconciliationService();
+            reconcileResult = await reconciler.autoCloseMissingOnChain();
+          } catch (error) {
+            console.warn("[Positions] On-chain redeem failed:", error);
+          }
+        }
+
         return c.json({
           success: true,
           message: "No sellable wallet positions found",
@@ -436,6 +478,8 @@ app.post(
           sellableCount: 0,
           redeemableCount,
           totalRedeemableValue,
+          redeemResult,
+          reconcileResult,
           errors: [],
         });
       }
@@ -443,6 +487,23 @@ app.post(
       const queue = getExecutionQueue();
       const errors: string[] = [];
       let queued = 0;
+      let redeemResult: {
+        totalChecked: number;
+        totalRedeemed: number;
+        totalUsdcRedeemed: number;
+      } | null = null;
+      let reconcileResult: { closed: number; missingOnChain: number; errors: string[] } | null = null;
+
+      if (redeemOnChain === true && redeemableCount > 0) {
+        try {
+          const onChainRedeemer = getOnChainRedeemerService();
+          redeemResult = await onChainRedeemer.redeemAllWinningPositions(walletAddress);
+          const reconciler = getReconciliationService();
+          reconcileResult = await reconciler.autoCloseMissingOnChain();
+        } catch (error) {
+          console.warn("[Positions] On-chain redeem failed:", error);
+        }
+      }
 
       for (const pos of sellable) {
         try {
@@ -525,6 +586,8 @@ app.post(
         sellableCount: sellable.length,
         redeemableCount,
         totalRedeemableValue,
+        redeemResult,
+        reconcileResult,
         errors,
       });
     } catch (error) {

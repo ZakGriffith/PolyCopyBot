@@ -50,6 +50,27 @@
       "when": 1768374100000,
       "tag": "0006_wallet_mirror_whale_usd_percent_override",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1769000000000,
+      "tag": "0007_observed_trades_stream_received_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1768661339310,
+      "tag": "0008_add_trade_archive",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1768690558419,
+      "tag": "0009_high_groot",
+      "breakpoints": true
     }
   ]
 }

@@ -69,6 +69,8 @@ export const observedTrades = pgTable(
     totalValue: decimal("total_value", { precision: 18, scale: 8 }).notNull(),
     executedAt: timestamp("executed_at").notNull(),
     rawData: jsonb("raw_data"),
+    // Stream ingest timestamp (null for poll-based observations)
+    streamReceivedAt: timestamp("stream_received_at"),
     idempotencyKey: varchar("idempotency_key", { length: 500 }).notNull(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
@@ -78,6 +80,51 @@ export const observedTrades = pgTable(
     marketIdx: index("observed_trades_market_idx").on(table.marketId),
     idempotencyIdx: uniqueIndex("observed_trades_idempotency_idx").on(table.idempotencyKey),
     executedAtIdx: index("observed_trades_executed_at_idx").on(table.executedAt),
+  })
+);
+
+// ============================================================================
+// STREAM TRADES (raw market stream events with trader address)
+// ============================================================================
+export const streamTrades = pgTable(
+  "stream_trades",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    streamTradeId: varchar("stream_trade_id", { length: 255 }).notNull(),
+    trader: varchar("trader", { length: 66 }).notNull(),
+    maker: varchar("maker", { length: 66 }),
+    taker: varchar("taker", { length: 66 }),
+    marketId: varchar("market_id", { length: 255 }).notNull(),
+    assetId: varchar("asset_id", { length: 255 }).notNull(),
+    side: varchar("side", { length: 10 }).notNull(),
+    price: decimal("price", { precision: 18, scale: 8 }).notNull(),
+    size: decimal("size", { precision: 18, scale: 8 }).notNull(),
+    executedAt: timestamp("executed_at").notNull(),
+    receivedAt: timestamp("received_at").notNull(),
+    rawData: jsonb("raw_data"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => ({
+    streamTradeIdx: uniqueIndex("stream_trades_stream_trade_id_idx").on(table.streamTradeId),
+    traderIdx: index("stream_trades_trader_idx").on(table.trader),
+    assetIdx: index("stream_trades_asset_idx").on(table.assetId),
+    executedAtIdx: index("stream_trades_executed_at_idx").on(table.executedAt),
+  })
+);
+
+// ============================================================================
+// STREAM TRADER WATCHLIST
+// ============================================================================
+export const streamTraderWatchlist = pgTable(
+  "stream_trader_watchlist",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    trader: varchar("trader", { length: 66 }).notNull(),
+    label: varchar("label", { length: 255 }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (table) => ({
+    traderIdx: uniqueIndex("stream_trader_watchlist_trader_idx").on(table.trader),
   })
 );
 
@@ -300,6 +347,79 @@ export const systemState = pgTable("system_state", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
   updatedBy: varchar("updated_by", { length: 255 }),
 });
+
+// ============================================================================
+// TRADE ARCHIVE (persists through resets)
+// ============================================================================
+export const tradeArchive = pgTable(
+  "trade_archive",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    // Session tracking
+    sessionId: varchar("session_id", { length: 100 }).notNull(), // Unique ID for each session (period between resets)
+    sessionLabel: varchar("session_label", { length: 255 }), // Optional label (e.g., "Dry Run Test 1", "Live Run Jan 2026")
+    archivedAt: timestamp("archived_at").notNull().defaultNow(),
+    // Mode
+    mode: varchar("mode", { length: 20 }).notNull(), // DRY_RUN or LIVE
+    // Watched Address Info (denormalized - address might change)
+    watchedAddress: varchar("watched_address", { length: 66 }).notNull(),
+    watchedAddressLabel: varchar("watched_address_label", { length: 255 }),
+    // Observed Trade Info
+    observedTradeId: varchar("observed_trade_id", { length: 100 }),
+    sourceTradeId: varchar("source_trade_id", { length: 255 }),
+    observedAt: timestamp("observed_at").notNull(),
+    marketId: varchar("market_id", { length: 255 }).notNull(),
+    marketSlug: varchar("market_slug", { length: 500 }),
+    marketQuestion: text("market_question"),
+    outcomeId: varchar("outcome_id", { length: 255 }).notNull(),
+    outcomeName: varchar("outcome_name", { length: 255 }),
+    observedSide: varchar("observed_side", { length: 10 }).notNull(),
+    observedPrice: decimal("observed_price", { precision: 18, scale: 8 }).notNull(),
+    observedSize: decimal("observed_size", { precision: 18, scale: 8 }).notNull(),
+    observedTotalValue: decimal("observed_total_value", { precision: 18, scale: 8 }).notNull(),
+    detectionSource: varchar("detection_source", { length: 20 }), // STREAM or POLL
+    streamReceivedAt: timestamp("stream_received_at"),
+    // Timing fields for delay analysis
+    botRecordedAt: timestamp("bot_recorded_at"), // When bot first saw/recorded the trade
+    botDecisionAt: timestamp("bot_decision_at"), // When bot decided to execute/skip
+    // Bot Action
+    botAction: varchar("bot_action", { length: 20 }).notNull(), // EXECUTED, SKIPPED, NO_ACTION
+    // Skip Info (if skipped)
+    skipReason: varchar("skip_reason", { length: 100 }),
+    skipDetails: jsonb("skip_details"),
+    skipSourcePrice: decimal("skip_source_price", { precision: 18, scale: 8 }),
+    skipCurrentPrice: decimal("skip_current_price", { precision: 18, scale: 8 }),
+    skipPriceDeviation: decimal("skip_price_deviation", { precision: 10, scale: 6 }),
+    skipThreshold: decimal("skip_threshold", { precision: 5, scale: 2 }),
+    // Executed Trade Info (if executed)
+    executedTradeId: varchar("executed_trade_id", { length: 100 }),
+    orderId: varchar("order_id", { length: 255 }),
+    executedAt: timestamp("executed_at"),
+    executedSide: varchar("executed_side", { length: 10 }),
+    requestedPrice: decimal("requested_price", { precision: 18, scale: 8 }),
+    executedPrice: decimal("executed_price", { precision: 18, scale: 8 }),
+    requestedSize: decimal("requested_size", { precision: 18, scale: 8 }),
+    executedSize: decimal("executed_size", { precision: 18, scale: 8 }),
+    slippage: decimal("slippage", { precision: 10, scale: 6 }),
+    totalCost: decimal("total_cost", { precision: 18, scale: 8 }),
+    fees: decimal("fees", { precision: 18, scale: 8 }),
+    realizedPnl: decimal("realized_pnl", { precision: 18, scale: 8 }),
+    executionStatus: varchar("execution_status", { length: 50 }),
+    executionLatencyMs: integer("execution_latency_ms"),
+    // Calculated fields
+    priceDiffAbsolute: decimal("price_diff_absolute", { precision: 18, scale: 8 }),
+    priceDiffPercent: decimal("price_diff_percent", { precision: 10, scale: 6 }),
+    fillRatePercent: decimal("fill_rate_percent", { precision: 10, scale: 6 }),
+  },
+  (table) => ({
+    sessionIdx: index("trade_archive_session_idx").on(table.sessionId),
+    archivedAtIdx: index("trade_archive_archived_at_idx").on(table.archivedAt),
+    modeIdx: index("trade_archive_mode_idx").on(table.mode),
+    botActionIdx: index("trade_archive_bot_action_idx").on(table.botAction),
+    observedAtIdx: index("trade_archive_observed_at_idx").on(table.observedAt),
+    watchedAddressIdx: index("trade_archive_watched_address_idx").on(table.watchedAddress),
+  })
+);
 
 // ============================================================================
 // MARKET CACHE
