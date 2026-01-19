@@ -855,13 +855,13 @@ export class PolymarketClient {
     const { getSystemService } = await import("./system.js");
     const settings = await getSystemService().getSettings();
     
+    // Get trade execution mode
+    const executionMode = settings.tradeExecutionMode || "LIMIT";
+    
     if (settings.dryRunMode && !params.forceLive) {
       // =========================================================================
-      // MARKET ORDER (FOK) DRY-RUN SIMULATION
+      // DRY-RUN SIMULATION
       // =========================================================================
-      // Market orders use Fill-or-Kill: either 100% fills or 0% fills
-      // We execute at the CURRENT market price, not the whale's price
-      
       // Simulate realistic API latency for live trading
       // Based on typical Polymarket API behavior:
       // - Normal: 200-400ms (network + order matching)
@@ -890,15 +890,16 @@ export class PolymarketClient {
       };
       
       const startTime = Date.now();
+      const isBuy = params.side.toUpperCase() === "BUY";
       
-      // Get current market price (this is the price we'll execute at)
+      // Get current market price for reference
       const currentPrice = await this.getPrice(
         params.tokenId,
         params.side.toLowerCase() as "buy" | "sell"
       );
       
       if (!currentPrice) {
-        console.error("[PolymarketClient] DRY RUN - Could not fetch market price for FOK order");
+        console.error("[PolymarketClient] DRY RUN - Could not fetch market price");
         return {
           orderId: `dry-run-${Date.now()}`,
           status: "failed",
@@ -909,7 +910,6 @@ export class PolymarketClient {
 
       const whalePriceNum = parseFloat(params.price || currentPrice);
       const marketPriceNum = parseFloat(currentPrice);
-      const isBuy = params.side.toUpperCase() === "BUY";
       
       // Calculate price difference from whale's trade
       const priceDiff = marketPriceNum - whalePriceNum;
@@ -924,37 +924,100 @@ export class PolymarketClient {
       // Simulate order execution latency
       const simulatedLatencyMs = await simulateLatency();
       const totalLatencyMs = Date.now() - startTime;
-
-      console.log("[PolymarketClient] DRY RUN - Market Order (FOK):", {
-        side: params.side,
-        size: params.size,
-        whalePrice: `$${whalePriceNum.toFixed(4)}`,
-        currentMarketPrice: `$${marketPriceNum.toFixed(4)}`,
-        priceDifference: `${priceDiff >= 0 ? "+" : ""}$${priceDiff.toFixed(4)} (${priceDiffPct >= 0 ? "+" : ""}${priceDiffPct.toFixed(2)}%)`,
-        priceDirection,
-        isUnfavorable,
-        simulatedLatencyMs,
-        totalLatencyMs,
-      });
       
-      // FOK market orders always fill at current market price (assuming liquidity)
-      // In real trading, FOK only fails if there's not enough liquidity
-      // For simulation, we assume there's always liquidity for small orders
-      return {
-        orderId: `dry-run-${Date.now()}`,
-        status: "simulated",
-        filledSize: params.size, // FOK = 100% fill or nothing
-        avgPrice: currentPrice,  // We execute at current market price
-      };
+      if (executionMode === "MARKET") {
+        // =========================================================================
+        // TRUE MARKET ORDER SIMULATION
+        // =========================================================================
+        // Market orders sweep the orderbook and can experience slippage
+        // We simulate this by adding random slippage to the fill price
+        
+        // Slippage simulation based on order size and market conditions
+        // Small orders: 0-0.5% slippage
+        // Medium orders: 0.5-2% slippage  
+        // Large orders: 1-5% slippage
+        const sizeNum = parseFloat(params.size);
+        let slippagePct: number;
+        const slippageRand = Math.random();
+        
+        if (sizeNum < 10) {
+          // Small order: 0-0.5%
+          slippagePct = slippageRand * 0.5;
+        } else if (sizeNum < 50) {
+          // Medium order: 0.5-2%
+          slippagePct = 0.5 + slippageRand * 1.5;
+        } else {
+          // Large order: 1-5%
+          slippagePct = 1 + slippageRand * 4;
+        }
+        
+        // For BUY, slippage means paying MORE (price goes up)
+        // For SELL, slippage means getting LESS (price goes down)
+        const slippageMultiplier = isBuy 
+          ? (1 + slippagePct / 100) 
+          : (1 - slippagePct / 100);
+        
+        const simulatedFillPrice = marketPriceNum * slippageMultiplier;
+        
+        console.log("[PolymarketClient] DRY RUN - TRUE MARKET ORDER:", {
+          mode: "MARKET",
+          side: params.side,
+          size: params.size,
+          whalePrice: `$${whalePriceNum.toFixed(4)}`,
+          currentMarketPrice: `$${marketPriceNum.toFixed(4)}`,
+          slippagePct: `${slippagePct.toFixed(2)}%`,
+          simulatedFillPrice: `$${simulatedFillPrice.toFixed(4)}`,
+          priceDifference: `${priceDiff >= 0 ? "+" : ""}$${priceDiff.toFixed(4)} (${priceDiffPct >= 0 ? "+" : ""}${priceDiffPct.toFixed(2)}%)`,
+          priceDirection,
+          isUnfavorable,
+          simulatedLatencyMs,
+          totalLatencyMs,
+        });
+        
+        return {
+          orderId: `dry-run-market-${Date.now()}`,
+          status: "simulated",
+          filledSize: params.size, // FOK = 100% fill or nothing
+          avgPrice: simulatedFillPrice.toFixed(8), // Fill price includes slippage
+        };
+      } else {
+        // =========================================================================
+        // LIMIT ORDER SIMULATION (current behavior)
+        // =========================================================================
+        // We place at current market price, no slippage simulation
+        
+        console.log("[PolymarketClient] DRY RUN - LIMIT ORDER (FOK):", {
+          mode: "LIMIT",
+          side: params.side,
+          size: params.size,
+          whalePrice: `$${whalePriceNum.toFixed(4)}`,
+          currentMarketPrice: `$${marketPriceNum.toFixed(4)}`,
+          priceDifference: `${priceDiff >= 0 ? "+" : ""}$${priceDiff.toFixed(4)} (${priceDiffPct >= 0 ? "+" : ""}${priceDiffPct.toFixed(2)}%)`,
+          priceDirection,
+          isUnfavorable,
+          simulatedLatencyMs,
+          totalLatencyMs,
+        });
+        
+        return {
+          orderId: `dry-run-limit-${Date.now()}`,
+          status: "simulated",
+          filledSize: params.size, // FOK = 100% fill or nothing
+          avgPrice: currentPrice, // Execute at current market price (no slippage)
+        };
+      }
     }
 
     await this.rateLimiter.acquireTrade();
+    
+    const isBuy = params.side.toUpperCase() === "BUY";
 
     console.log(`[PolymarketClient] Placing LIVE order via official SDK:`, {
       tokenId: params.tokenId,
       side: params.side,
       size: params.size,
       price: params.price,
+      executionMode,
     });
 
     try {
@@ -965,8 +1028,42 @@ export class PolymarketClient {
       
       let result: any;
       
-      if (params.price) {
-        // Limit order (GTC - Good Till Cancelled)
+      if (executionMode === "MARKET") {
+        // =========================================================================
+        // TRUE MARKET ORDER (FOK - Fill or Kill)
+        // =========================================================================
+        // Uses createAndPostMarketOrder which is a true market order
+        // - For BUY: amount = USD to spend (SDK calculates shares from orderbook)
+        // - For SELL: amount = shares to sell
+        // - No price = SDK uses best available price
+        
+        // Get current price to calculate USD amount for BUY orders
+        const currentPrice = await this.getPrice(params.tokenId, params.side.toLowerCase() as "buy" | "sell");
+        if (!currentPrice) {
+          throw new Error("Could not fetch current price for market order");
+        }
+        
+        // For BUY: convert shares to USD amount (shares * price = USD)
+        // For SELL: use shares directly
+        const amount = isBuy 
+          ? size * parseFloat(currentPrice)  // USD to spend
+          : size;                             // Shares to sell
+        
+        const order = {
+          tokenID: params.tokenId,
+          // No price! True market order - SDK finds best available
+          amount: amount,
+          side: side,
+        };
+        console.log(`[PolymarketClient] Creating TRUE MARKET order (no price specified):`, {
+          ...order,
+          note: isBuy ? `Spending ~$${amount.toFixed(2)} USD` : `Selling ${amount} shares`,
+        });
+        result = await client.createAndPostMarketOrder(order);
+      } else if (params.price) {
+        // =========================================================================
+        // LIMIT ORDER (GTC - Good Till Cancelled)
+        // =========================================================================
         const order = {
           tokenID: params.tokenId,
           price: parseFloat(params.price),
@@ -976,11 +1073,13 @@ export class PolymarketClient {
         console.log(`[PolymarketClient] Creating limit order:`, order);
         result = await client.createAndPostOrder(order);
       } else {
-        // Market order (FOK - Fill or Kill)
-        // For market orders, we need to get the current price first
+        // =========================================================================
+        // LIMIT MODE but no price specified - fetch current price first
+        // =========================================================================
+        // This is the "safe" approach: we know what price we're targeting
         const currentPrice = await this.getPrice(params.tokenId, params.side.toLowerCase() as "buy" | "sell");
         if (!currentPrice) {
-          throw new Error("Could not fetch current price for market order");
+          throw new Error("Could not fetch current price for order");
         }
         const order = {
           tokenID: params.tokenId,
@@ -988,7 +1087,7 @@ export class PolymarketClient {
           size: size,
           side: side,
         };
-        console.log(`[PolymarketClient] Creating market order at price ${currentPrice}:`, order);
+        console.log(`[PolymarketClient] Creating limit-style market order at price ${currentPrice}:`, order);
         result = await client.createAndPostMarketOrder(order);
       }
 

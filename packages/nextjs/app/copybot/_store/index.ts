@@ -56,6 +56,8 @@ export interface SystemSettings {
   sellSizingMode?: "PROPORTIONAL" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
   mirrorWhaleUsdPercent?: number;
   ignoreExposureCaps?: boolean;
+  // Trade execution mode: LIMIT (fetch price first) or MARKET (true market order)
+  tradeExecutionMode?: "LIMIT" | "MARKET";
 }
 
 export interface GlobalPnl {

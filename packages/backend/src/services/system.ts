@@ -242,6 +242,8 @@ export class SystemService {
       sellSizingMode: (settings.sell_sizing_mode as any) || "MIRROR_WHALE_SIZE",
       mirrorWhaleUsdPercent: Number(settings.mirror_whale_usd_percent) || 10,
       ignoreExposureCaps: settings.ignore_exposure_caps === true,
+      // Trade execution mode: LIMIT (default, fetch price first) or MARKET (true market order)
+      tradeExecutionMode: (settings.trade_execution_mode as any) || "LIMIT",
     };
   }
 
@@ -283,6 +285,7 @@ export class SystemService {
       sellSizingMode: "sell_sizing_mode",
       mirrorWhaleUsdPercent: "mirror_whale_usd_percent",
       ignoreExposureCaps: "ignore_exposure_caps",
+      tradeExecutionMode: "trade_execution_mode",
     };
 
     for (const [key, value] of Object.entries(settings)) {

@@ -54,6 +54,10 @@ export type SkipReason = z.infer<typeof SkipReason>;
 export const TradeStatus = z.enum(["filled", "partial", "failed", "pending"]);
 export type TradeStatus = z.infer<typeof TradeStatus>;
 
+// Trade execution mode: LIMIT (current behavior) vs MARKET (true market order)
+export const TradeExecutionMode = z.enum(["LIMIT", "MARKET"]);
+export type TradeExecutionMode = z.infer<typeof TradeExecutionMode>;
+
 // ============================================================================
 // POLYMARKET API SCHEMAS
 // ============================================================================
@@ -210,6 +214,8 @@ export const SystemSettingsSchema = z.object({
   mirrorWhaleUsdPercent: z.number().min(0).max(200),
   // Testing / override knobs
   ignoreExposureCaps: z.boolean(),
+  // Trade execution mode: LIMIT (fetch price first, place at that price) or MARKET (true market order)
+  tradeExecutionMode: TradeExecutionMode,
 });
 export type SystemSettings = z.infer<typeof SystemSettingsSchema>;
 

@@ -6,6 +6,7 @@ import { API_URL } from "../_utils/apiUrl";
 
 type BuySizingMode = "TARGET_SPEND" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
 type SellSizingMode = "PROPORTIONAL" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
+type TradeExecutionMode = "LIMIT" | "MARKET";
 
 export function GlobalTradingSettingsCard() {
   const { status, updateSettings, fetchStatus, error, clearError } = useCopyBotStore();
@@ -18,6 +19,7 @@ export function GlobalTradingSettingsCard() {
   // Core global knobs (the ones that create the most confusion vs per-wallet)
   const [buyEnabled, setBuyEnabled] = useState<boolean>(s?.buyEnabled ?? true);
   const [dryRunMode, setDryRunMode] = useState<boolean>(s?.dryRunMode ?? true);
+  const [tradeExecutionMode, setTradeExecutionMode] = useState<TradeExecutionMode>((s?.tradeExecutionMode as TradeExecutionMode) ?? "LIMIT");
   const [buySizingMode, setBuySizingMode] = useState<BuySizingMode>((s?.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE");
   const [sellSizingMode, setSellSizingMode] = useState<SellSizingMode>((s?.sellSizingMode as SellSizingMode) ?? "MIRROR_WHALE_SIZE");
 
@@ -55,6 +57,7 @@ export function GlobalTradingSettingsCard() {
     if (!s) return;
     setBuyEnabled(s.buyEnabled ?? true);
     setDryRunMode(s.dryRunMode ?? true);
+    setTradeExecutionMode((s.tradeExecutionMode as TradeExecutionMode) ?? "LIMIT");
     setBuySizingMode((s.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE");
     setSellSizingMode((s.sellSizingMode as SellSizingMode) ?? "MIRROR_WHALE_SIZE");
     setBuyTargetSpendUsd(s.buyTargetSpendUsd ?? 2);
@@ -103,6 +106,7 @@ export function GlobalTradingSettingsCard() {
         // Core
         buyEnabled,
         dryRunMode,
+        tradeExecutionMode,
         buySizingMode,
         sellSizingMode,
         buyTargetSpendUsd,
@@ -295,6 +299,27 @@ export function GlobalTradingSettingsCard() {
                     dryRunMode ? "translate-x-6" : "translate-x-0.5"
                   }`}
                 />
+              </button>
+            </div>
+
+            <div className="mt-4 flex items-center justify-between">
+              <div>
+                <div className="text-slate-200 text-sm font-medium">Trade Execution Mode</div>
+                <div className="text-xs text-slate-500">
+                  {tradeExecutionMode === "LIMIT" 
+                    ? "LIMIT: Fetch price first, place at that price" 
+                    : "MARKET: True market order (may have slippage)"}
+                </div>
+              </div>
+              <button
+                onClick={() => setTradeExecutionMode(v => v === "LIMIT" ? "MARKET" : "LIMIT")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  tradeExecutionMode === "MARKET" 
+                    ? "bg-orange-500 text-white" 
+                    : "bg-slate-600 text-slate-200"
+                }`}
+              >
+                {tradeExecutionMode}
               </button>
             </div>
 
