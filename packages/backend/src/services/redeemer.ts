@@ -20,7 +20,7 @@ export class RedeemerService {
   private priceIntervalId: NodeJS.Timeout | null = null;
   private reconcileIntervalId: NodeJS.Timeout | null = null;
   private redeemCheckInProgress = false;
-  private readonly REDEEM_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
+  private readonly REDEEM_CHECK_INTERVAL_MS = 60 * 1000; // 1 minute (was 15 minutes)
   private readonly PRICE_UPDATE_INTERVAL_MS = 30 * 1000; // 30 seconds
   private readonly RECONCILE_HYGIENE_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -30,18 +30,18 @@ export class RedeemerService {
   async start(): Promise<void> {
     if (this.isRunning) return;
 
-    console.log("[Redeemer] Starting auto-redemption service (every 15 minutes)...");
+    console.log("[Redeemer] Starting auto-redemption service (every 1 minute)...");
     console.log("[Redeemer] Starting price updater (every 30 seconds)...");
     this.isRunning = true;
 
-    // Run initial check after 5 minutes (let other services stabilize)
+    // Run initial check after 30 seconds (let other services stabilize)
     setTimeout(() => {
       if (this.isRunning) {
         this.checkForRedeemable();
       }
-    }, 5 * 60 * 1000);
+    }, 30 * 1000);
 
-    // Then check every 15 minutes for redemptions
+    // Then check every 1 minute for redemptions
     this.redeemIntervalId = setInterval(() => {
       if (this.isRunning) {
         this.checkForRedeemable();
@@ -79,7 +79,7 @@ export class RedeemerService {
       }
     }, 10 * 1000);
 
-    console.log("[Redeemer] Started - redemptions every 15 min, prices every 30 sec");
+    console.log("[Redeemer] Started - redemptions every 1 min, prices every 30 sec");
   }
 
   /**
@@ -327,41 +327,71 @@ export class RedeemerService {
         try {
           checked++;
 
+          // First, check if position price indicates resolution (price at $0.99+ or $0.01-)
+          // This can detect resolved markets faster than waiting for API to mark them resolved
+          const currentPrice = parseFloat(position.lastPrice || "0.5");
+          const priceIndicatesWinner = currentPrice >= 0.99;
+          const priceIndicatesLoser = currentPrice <= 0.01;
+
           // Check if market has resolved - pass outcomeId for more reliable API query
           const marketInfo = await this.client.getMarketResolution(position.marketId, position.outcomeId);
 
-          if (!marketInfo.resolved) {
-            continue; // Market not yet resolved
-          }
+          // If market is officially resolved, use that info
+          if (marketInfo.resolved) {
+            const isWinner = this.checkWinningOutcome(
+              position.outcomeId,
+              marketInfo.winningOutcome
+            );
 
-          // Check if we hold the winning outcome
-          const isWinner = this.checkWinningOutcome(
-            position.outcomeId,
-            marketInfo.winningOutcome
-          );
+            if (!isWinner) {
+              console.log(
+                `[Redeemer] Position ${position.id} lost (market resolved to different outcome)`
+              );
+              await this.closeLosingPosition(position);
+              continue;
+            }
 
-          if (!isWinner) {
-            // We lost - close position with 0 payout
+            // We won! Try on-chain redemption
             console.log(
-              `[Redeemer] Position ${position.id} lost (market resolved to different outcome)`
+              `[Redeemer] Position ${position.id} WON! Redeeming ${position.size} shares...`
+            );
+
+            const result = await this.redeemPosition(position, marketInfo);
+
+            if (result.success) {
+              redeemed++;
+              console.log(`[Redeemer] Successfully redeemed position ${position.id}`);
+            } else {
+              errors++;
+              console.error(`[Redeemer] Failed to redeem position ${position.id}`);
+            }
+          } 
+          // If market not officially resolved but price indicates winner ($0.99+)
+          else if (priceIndicatesWinner) {
+            console.log(
+              `[Redeemer] Position ${position.id} price at $${currentPrice.toFixed(2)} - treating as winner (market not yet officially resolved)`
+            );
+            
+            const result = await this.redeemPosition(position, marketInfo);
+
+            if (result.success) {
+              redeemed++;
+              console.log(`[Redeemer] Successfully redeemed position ${position.id} (price-based)`);
+            } else {
+              errors++;
+              console.error(`[Redeemer] Failed to redeem position ${position.id}`);
+            }
+          }
+          // If market not officially resolved but price indicates loser ($0.01-)
+          else if (priceIndicatesLoser) {
+            console.log(
+              `[Redeemer] Position ${position.id} price at $${currentPrice.toFixed(2)} - treating as loser (market not yet officially resolved)`
             );
             await this.closeLosingPosition(position);
-            continue;
           }
-
-          // We won! Try on-chain redemption
-          console.log(
-            `[Redeemer] Position ${position.id} WON! Redeeming ${position.size} shares...`
-          );
-
-          const result = await this.redeemPosition(position, marketInfo);
-
-          if (result.success) {
-            redeemed++;
-            console.log(`[Redeemer] Successfully redeemed position ${position.id}`);
-          } else {
-            errors++;
-            console.error(`[Redeemer] Failed to redeem position ${position.id}`);
+          // Otherwise, market not resolved and price not at extremes - skip
+          else {
+            continue;
           }
         } catch (error) {
           errors++;

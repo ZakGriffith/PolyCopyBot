@@ -48,6 +48,8 @@ export const SkipReason = z.enum([
   "TRADE_TOO_OLD",
   // Watcher detected trade too late (age exceeded threshold at observation time)
   "OBSERVED_TOO_LATE",
+  // Scaled trade value below minimum ($1 default)
+  "BELOW_MIN_TRADE_VALUE",
 ]);
 export type SkipReason = z.infer<typeof SkipReason>;
 

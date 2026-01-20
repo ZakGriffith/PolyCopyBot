@@ -986,6 +986,28 @@ export class WatcherService {
       }
     }
 
+    // Enforce minimum trade value for BUY trades ($1.10 minimum to cover slippage)
+    // If scaled size would result in a trade below the minimum, increase size to meet the minimum
+    if (observed.side === "BUY") {
+      const MIN_TRADE_VALUE_USD = Number(await this.getSystemState("min_trade_value_usd")) || 1.10;
+      const tradePrice = toDecimal(observed.price);
+      const tradeSize = toDecimal(scaledSize);
+      const estimatedTradeValue = tradePrice.times(tradeSize);
+      
+      if (estimatedTradeValue.lessThan(MIN_TRADE_VALUE_USD) && tradePrice.greaterThan(0)) {
+        // Calculate minimum shares needed to meet the $1 minimum
+        const minSharesNeeded = toDecimal(MIN_TRADE_VALUE_USD).div(tradePrice);
+        const originalSize = scaledSize;
+        scaledSize = minSharesNeeded.toFixed(8);
+        const newTradeValue = tradePrice.times(toDecimal(scaledSize));
+        
+        console.log(
+          `[Watcher] BUY trade value $${estimatedTradeValue.toFixed(4)} below minimum $${MIN_TRADE_VALUE_USD}, ` +
+          `increasing size from ${originalSize} to ${scaledSize} shares ($${newTradeValue.toFixed(4)})`
+        );
+      }
+    }
+
     // Create intent idempotency key
     const intentIdempotencyKey = `intent:${observed.idempotencyKey}`;
 
