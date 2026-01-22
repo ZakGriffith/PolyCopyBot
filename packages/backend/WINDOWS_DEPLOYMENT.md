@@ -840,3 +840,94 @@ pm2 save
 ---
 
 Your bot is now configured to run 24/7 on Windows! It will automatically restart after crashes and after Windows reboots.
+
+---
+
+## Pulling Latest Updates from GitHub
+
+When updates are pushed to the repository, follow these steps to update your local installation:
+
+### Quick Update (Most Common)
+
+```powershell
+cd $HOME\polybot
+
+# Stop the running services
+pm2 stop all
+
+# Pull latest changes
+git pull origin main
+
+# Install any new dependencies
+yarn install
+
+# Rebuild backend
+cd packages\backend
+yarn build
+
+# Run any new database migrations
+npx drizzle-kit push --force
+
+# Rebuild frontend
+cd ..\nextjs
+yarn build
+
+# Restart services
+cd $HOME\polybot
+pm2 restart all
+
+# Verify everything is running
+pm2 status
+pm2 logs --lines 20
+```
+
+### If You Have Local Changes
+
+If you've made local changes and get merge conflicts:
+
+```powershell
+cd $HOME\polybot
+
+# Option 1: Stash your changes, pull, then reapply
+git stash
+git pull origin main
+git stash pop
+
+# Option 2: Discard local changes and force pull (WARNING: loses local edits)
+git fetch origin
+git reset --hard origin/main
+```
+
+### Verify the Update
+
+After updating, check that everything is working:
+
+1. **Check PM2 status**: `pm2 status` - Both apps should show "online"
+2. **Check logs for errors**: `pm2 logs --lines 50`
+3. **Open dashboard**: http://localhost:3000/copybot
+4. **Check backend health**: http://localhost:3001/api/system/health
+
+### Rollback if Something Goes Wrong
+
+If an update causes issues:
+
+```powershell
+cd $HOME\polybot
+
+# Stop services
+pm2 stop all
+
+# Find the previous commit
+git log --oneline -10
+
+# Rollback to a specific commit (replace abc1234 with the commit hash)
+git checkout abc1234
+
+# Rebuild and restart
+cd packages\backend
+yarn build
+cd ..\nextjs
+yarn build
+cd $HOME\polybot
+pm2 restart all
+```
