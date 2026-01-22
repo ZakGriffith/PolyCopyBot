@@ -1,5 +1,5 @@
-import { create } from "zustand";
 import { API_URL } from "../_utils/apiUrl";
+import { create } from "zustand";
 
 // Types
 export interface WatchedAddress {
@@ -68,6 +68,7 @@ export interface GlobalPnl {
   openPositionsCost?: string;
   totalTradesCount: number;
   addressesCount: number;
+  activeAddressesCount: number;
 }
 
 interface RateLimiterDetail {
@@ -79,12 +80,62 @@ interface RateLimiterDetail {
   limitPerMinute: number;
 }
 
+export interface RealtimeStats {
+  timestamp: string;
+  apiRequests: {
+    read: {
+      lastSecond: number;
+      last5Seconds: number;
+      last10Seconds: number;
+      lastMinute: number;
+      limitPerSecond: number;
+      limitPerMinute: number;
+      tokensAvailable: number;
+      tokensMax: number;
+      utilizationPct: number;
+    };
+    trade: {
+      lastSecond: number;
+      last5Seconds: number;
+      last10Seconds: number;
+      lastMinute: number;
+      limitPerSecond: number;
+      limitPerMinute: number;
+      tokensAvailable: number;
+      tokensMax: number;
+      utilizationPct: number;
+    };
+  };
+  tradeActivity: {
+    observed: { lastSecond: number; last10Seconds: number; lastMinute: number; last5Minutes: number };
+    executed: { lastSecond: number; last10Seconds: number; lastMinute: number; last5Minutes: number };
+    skipped: { lastSecond: number; last10Seconds: number; lastMinute: number; last5Minutes: number };
+  };
+  telemetry: {
+    uptimeSeconds: number;
+    totalReadRequests: number;
+    totalTradeRequests: number;
+    rateLimitedRead: number;
+    rateLimitedTrade: number;
+    lastReadLatencyMs: number;
+    lastTradeLatencyMs: number;
+    last429: unknown;
+  };
+  watcher: {
+    isRunning: boolean;
+    activeWallets: number;
+    startedAt: string | null;
+    uptimeMs: number | null;
+  };
+}
+
 export interface PositionSizing {
-  startingBalance: number;
-  totalRealizedPnl: number; // Historical P/L (never reset)
-  pnlOffset: number; // Amount subtracted from P/L for Trading Base
-  adjustedPnl: number; // P/L used for Trading Base (total - offset)
-  tradingBase: number;
+  // Actual wallet balance (USDC.e), used to compute position sizing in live mode
+  walletBalance: number;
+  // Simulated wallet balance for dry run (tracks actual cash flow through trades)
+  simulatedWalletBalance: number;
+  // Historical realized P/L (for display)
+  totalRealizedPnl: number;
   tradePercent: number;
   maxMarketPercent: number;
   tradeAmount: number; // What each trade will be ($)
@@ -155,6 +206,10 @@ export interface ExecutedTrade {
     outcomeName: string | null;
     eventSlug: string | null;
   };
+  // Whale vs our price comparison
+  whalePrice: number | null;
+  whalePriceDiff: number | null;
+  whalePriceDiffPct: number | null;
 }
 
 export interface SkippedTrade {
@@ -207,6 +262,30 @@ export interface ObservedTrade {
   currentPrice: number | null;
   estimatedPnl: string | null;
   pnlPercent: string | null;
+  // Execution status
+  executionStatus: "executed" | "skipped" | "pending" | "no_action";
+  skipReason: string | null;
+  detectionDelayMs: number | null;
+  executionDelayMs: number | null;
+  // Price tracking
+  priceAtDetection: number | null;
+  detectionSlippage: number | null;
+  // For executed trades
+  ourExecutedPrice: number | null;
+  whalePriceDiffPct: number | null;
+  ourExecutedSize: number | null;
+  totalCost: number | null;
+  realizedPnl: number | null;
+  executionLatencyMs: number | null;
+  executedTradeStatus: string | null;
+  // For pending trades
+  scaledSize: number | null;
+  intentCreatedAt: string | null;
+  intentStatus: string | null;
+  // For skipped trades
+  skipSourcePrice: number | null;
+  skipCurrentPrice: number | null;
+  skipPriceDeviation: number | null;
 }
 
 interface PendingIntent {
@@ -237,6 +316,7 @@ interface PendingIntent {
 interface CopyBotState {
   // Data
   status: SystemStatus | null;
+  realtimeStats: RealtimeStats | null;
   addresses: WatchedAddress[];
   executedTrades: ExecutedTrade[];
   skippedTrades: SkippedTrade[];
@@ -264,6 +344,7 @@ interface CopyBotState {
 
   // Actions
   fetchStatus: () => Promise<void>;
+  fetchRealtimeStats: () => Promise<void>;
   fetchAddresses: () => Promise<void>;
   fetchExecutedTrades: (page?: number, addressId?: string, append?: boolean) => Promise<void>;
   fetchSkippedTrades: (page?: number, addressId?: string, append?: boolean) => Promise<void>;
@@ -277,10 +358,18 @@ interface CopyBotState {
   updateAddress: (id: string, data: Partial<WatchedAddress>) => Promise<void>;
   removeAddress: (id: string) => Promise<void>;
   toggleKillSwitch: (active: boolean) => Promise<void>;
-  updateSettings: (
-    settings: Partial<SystemSettings>
-  ) => Promise<{ success: boolean; error?: string }>;
-  resetDryRun: () => Promise<void>;
+  updateSettings: (settings: Partial<SystemSettings>) => Promise<{ success: boolean; error?: string }>;
+  resetDryRun: (force?: boolean) => Promise<
+    | { success: true; sessionId: string; archivedCount: number }
+    | {
+        success: false;
+        archiveFailed: true;
+        tradeCount: number;
+        error?: string;
+        message?: string;
+      }
+    | { success: false; error: string }
+  >;
   resetTradingBasePnl: () => Promise<void>;
   setSelectedAddressId: (id: string | null) => void;
   clearError: () => void;
@@ -289,6 +378,7 @@ interface CopyBotState {
 export const useCopyBotStore = create<CopyBotState>((set, get) => ({
   // Initial state
   status: null,
+  realtimeStats: null,
   addresses: [],
   executedTrades: [],
   skippedTrades: [],
@@ -306,6 +396,19 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
   error: null,
   selectedAddressId: null,
 
+  // Fetch realtime stats (API usage and trade activity)
+  fetchRealtimeStats: async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/system/realtime-stats`);
+      const data = await response.json();
+      if (data.success) {
+        set({ realtimeStats: data.data });
+      }
+    } catch {
+      // Silent fail - this is optional monitoring data
+    }
+  },
+
   // Fetch system status
   fetchStatus: async () => {
     try {
@@ -314,7 +417,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
       if (data.success) {
         set({ status: data.data });
       }
-    } catch {
+    } catch (error) {
       console.error("Failed to fetch status:", error);
     }
   },
@@ -354,22 +457,22 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         const newTrades = data.data;
         const hasMore = newTrades.length === 20;
         if (append) {
-          set((state) => ({ 
+          set(state => ({
             executedTrades: [...state.executedTrades, ...newTrades],
             executedPage: page,
             hasMoreExecuted: hasMore,
-            isLoadingMore: false 
+            isLoadingMore: false,
           }));
         } else {
-          set({ 
-            executedTrades: newTrades, 
+          set({
+            executedTrades: newTrades,
             executedPage: 1,
             hasMoreExecuted: hasMore,
-            isLoadingTrades: false 
+            isLoadingTrades: false,
           });
         }
       }
-    } catch {
+    } catch (error) {
       console.error("Failed to fetch trades:", error);
       set({ isLoadingTrades: false, isLoadingMore: false });
     }
@@ -393,22 +496,22 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         const newTrades = data.data;
         const hasMore = newTrades.length === 20;
         if (append) {
-          set((state) => ({ 
+          set(state => ({
             skippedTrades: [...state.skippedTrades, ...newTrades],
             skippedPage: page,
             hasMoreSkipped: hasMore,
-            isLoadingMore: false 
+            isLoadingMore: false,
           }));
         } else {
-          set({ 
-            skippedTrades: newTrades, 
+          set({
+            skippedTrades: newTrades,
             skippedPage: 1,
             hasMoreSkipped: hasMore,
-            isLoadingTrades: false 
+            isLoadingTrades: false,
           });
         }
       }
-    } catch {
+    } catch (error) {
       console.error("Failed to fetch skipped trades:", error);
       set({ isLoadingTrades: false, isLoadingMore: false });
     }
@@ -434,22 +537,22 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         const newTrades = data.data;
         const hasMore = newTrades.length === 20;
         if (append) {
-          set((state) => ({ 
+          set(state => ({
             observedTrades: [...state.observedTrades, ...newTrades],
             observedPage: page,
             hasMoreObserved: hasMore,
-            isLoadingMore: false 
+            isLoadingMore: false,
           }));
         } else {
-          set({ 
-            observedTrades: newTrades, 
+          set({
+            observedTrades: newTrades,
             observedPage: 1,
             hasMoreObserved: hasMore,
-            isLoadingTrades: false 
+            isLoadingTrades: false,
           });
         }
       }
-    } catch {
+    } catch (error) {
       console.error("Failed to fetch observed trades:", error);
       set({ isLoadingTrades: false, isLoadingMore: false });
     }
@@ -463,7 +566,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
       if (data.success) {
         set({ pendingIntents: data.data });
       }
-    } catch {
+    } catch (error) {
       console.error("Failed to fetch pending intents:", error);
     }
   },
@@ -512,9 +615,8 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         await get().fetchAddresses();
       } else {
         // Handle error - could be string or object
-        const errorMsg = typeof data.error === "string" 
-          ? data.error 
-          : data.error?.issues?.[0]?.message || "Failed to add address";
+        const errorMsg =
+          typeof data.error === "string" ? data.error : data.error?.issues?.[0]?.message || "Failed to add address";
         set({ error: errorMsg, isLoading: false });
       }
     } catch {
@@ -608,9 +710,7 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
   resetDryRun: async (force = false) => {
     set({ isLoading: true, error: null });
     try {
-      const url = force 
-        ? `${API_URL}/api/system/reset?force=true`
-        : `${API_URL}/api/system/reset`;
+      const url = force ? `${API_URL}/api/system/reset?force=true` : `${API_URL}/api/system/reset`;
       const res = await fetch(url, {
         method: "POST",
       });
@@ -626,12 +726,12 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
         // Check if this is an archive failure (needs user decision)
         if (data.archiveFailed) {
           set({ isLoading: false });
-          return { 
-            success: false, 
-            archiveFailed: true, 
+          return {
+            success: false,
+            archiveFailed: true,
             tradeCount: data.tradeCount,
             error: data.error,
-            message: data.message 
+            message: data.message,
           };
         }
         const errorMsg = typeof data.error === "string" ? data.error : "Failed to reset";
@@ -671,4 +771,3 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
 
   clearError: () => set({ error: null }),
 }));
-

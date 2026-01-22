@@ -16,11 +16,17 @@ const envSchema = z.object({
 
   // Polymarket API
   POLYMARKET_API_URL: z.string().url().default("https://clob.polymarket.com"),
-  POLYMARKET_GAMMA_URL: z.string().url().default("https://gamma-api.polymarket.com"),
+  POLYMARKET_GAMMA_URL: z
+    .string()
+    .url()
+    .default("https://gamma-api.polymarket.com"),
   POLYMARKET_API_KEY: z.string().optional(),
   POLYMARKET_API_SECRET: z.string().optional(),
   POLYMARKET_API_PASSPHRASE: z.string().optional(),
-  POLYMARKET_WS_URL: z.string().url().default("wss://ws-subscriptions-clob.polymarket.com/ws/market"),
+  POLYMARKET_WS_URL: z
+    .string()
+    .url()
+    .default("wss://ws-subscriptions-clob.polymarket.com/ws/market"),
 
   // Execution Wallet
   EXECUTION_WALLET_ADDRESS: z.string().optional(),
@@ -35,7 +41,9 @@ const envSchema = z.object({
   // Bind to IPv6 any-address by default so `localhost` works reliably on Windows/PowerShell (often resolves to ::1).
   // Most OSes treat this as dual-stack, so it also accepts IPv4 connections (e.g. 127.0.0.1).
   HOST: z.string().default("::"),
-  NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
+  NODE_ENV: z
+    .enum(["development", "production", "test"])
+    .default("development"),
 
   // Safety
   DRY_RUN: z
@@ -47,10 +55,16 @@ const envSchema = z.object({
   MAX_EXPOSURE_PER_MARKET: z.coerce.number().default(1000),
   MAX_OPEN_POSITIONS: z.coerce.number().default(50),
   DEFAULT_PERCENT_SCALE: z.coerce.number().min(1).max(100).default(100),
-  DEFAULT_PRICE_DEVIATION_THRESHOLD: z.coerce.number().min(0).max(100).default(7),
-  EXECUTION_PRICE_MODE: z.enum(["SOURCE", "CURRENT", "MARKET"]).default("CURRENT"),
+  DEFAULT_PRICE_DEVIATION_THRESHOLD: z.coerce
+    .number()
+    .min(0)
+    .max(100)
+    .default(7),
+  EXECUTION_PRICE_MODE: z
+    .enum(["SOURCE", "CURRENT", "MARKET"])
+    .default("CURRENT"),
   BUY_MAX_SLIPPAGE_PCT: z.coerce.number().min(0).max(100).default(15),
-  
+
   // Side-based execution strategy (based on analysis: SELL signals have ~69% win rate, BUY only ~15%)
   SELL_DEVIATION_MULTIPLIER: z.coerce.number().min(0).max(5).default(2), // SELL threshold = BUY threshold * this (more lenient)
   BUY_SIZE_MULTIPLIER: z.coerce.number().min(0.1).max(3).default(1), // Reduce BUY size if performance is poor
@@ -79,6 +93,7 @@ const envSchema = z.object({
 
   // Polling (lower = faster copy trading, but more API calls)
   POLL_INTERVAL_MS: z.coerce.number().default(500),
+  POLL_TRADE_LIMIT: z.coerce.number().min(1).max(50).default(5), // trades to fetch per poll (lower = faster for single wallet)
   POLL_ADDRESS_CONCURRENCY: z.coerce.number().min(1).max(20).default(4),
   PRICE_CACHE_TTL_MS: z.coerce.number().default(2000),
   MARKET_CACHE_TTL_MS: z.coerce.number().default(300000),
@@ -88,7 +103,11 @@ const envSchema = z.object({
     .string()
     .transform((v) => v === "true")
     .default("false"),
-  TRADE_STREAM_LOOKBACK_MINUTES: z.coerce.number().min(1).max(1440).default(120),
+  TRADE_STREAM_LOOKBACK_MINUTES: z.coerce
+    .number()
+    .min(1)
+    .max(1440)
+    .default(120),
   TRADE_STREAM_MAX_ASSETS: z.coerce.number().min(1).max(1000).default(200),
   TRADE_STREAM_REFRESH_MINUTES: z.coerce.number().min(1).max(1440).default(10),
 });
@@ -180,6 +199,7 @@ export const config = {
 
   polling: {
     intervalMs: env.POLL_INTERVAL_MS,
+    tradeLimit: env.POLL_TRADE_LIMIT,
     addressConcurrency: env.POLL_ADDRESS_CONCURRENCY,
     priceCacheTtlMs: env.PRICE_CACHE_TTL_MS,
     marketCacheTtlMs: env.MARKET_CACHE_TTL_MS,
@@ -195,4 +215,3 @@ export const config = {
 } as const;
 
 export type Config = typeof config;
-

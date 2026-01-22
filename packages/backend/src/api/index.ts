@@ -29,7 +29,7 @@ app.use(
     exposeHeaders: ["Content-Length"],
     maxAge: 600,
     credentials: true,
-  })
+  }),
 );
 
 // Health check at root
@@ -58,7 +58,7 @@ app.onError((err, c) => {
         success: false,
         error: err.message,
       },
-      err.status
+      err.status,
     );
   }
 
@@ -67,7 +67,7 @@ app.onError((err, c) => {
       success: false,
       error: "Internal server error",
     },
-    500
+    500,
   );
 });
 
@@ -78,9 +78,8 @@ app.notFound((c) => {
       success: false,
       error: "Not found",
     },
-    404
+    404,
   );
 });
 
 export default app;
-

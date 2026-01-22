@@ -6,7 +6,7 @@ import { getPolymarketClient } from "../src/services/polymarket-client.js";
 async function check() {
   console.log("=== Watched Addresses ===");
   const addresses = await db.select().from(watchedAddresses);
-  
+
   if (addresses.length === 0) {
     console.log("No watched addresses configured!");
   } else {
@@ -19,7 +19,7 @@ async function check() {
         "| Exec enabled:",
         addr.executionEnabled,
         "| Last observed:",
-        addr.lastObservedAt?.toISOString() || "never"
+        addr.lastObservedAt?.toISOString() || "never",
       );
     }
   }
@@ -41,7 +41,7 @@ async function check() {
         "|",
         t.side,
         "|",
-        (t.marketSlug || t.marketId).slice(0, 50)
+        (t.marketSlug || t.marketId).slice(0, 50),
       );
     }
   }
@@ -50,23 +50,39 @@ async function check() {
   if (addresses.length > 0) {
     const addr = addresses[0];
     const targetAddr = addr.proxyWallet || addr.address;
-    console.log(`\n=== Checking Polymarket API for ${targetAddr.slice(0, 10)}... ===`);
-    
+    console.log(
+      `\n=== Checking Polymarket API for ${targetAddr.slice(0, 10)}... ===`,
+    );
+
     try {
       const polymarket = getPolymarketClient();
       const trades = await polymarket.getTradesForAddress(targetAddr, 10);
-      
+
       if (trades.length === 0) {
-        console.log("No trades found on Polymarket for this address in recent history");
+        console.log(
+          "No trades found on Polymarket for this address in recent history",
+        );
       } else {
         console.log(`Found ${trades.length} recent trades on Polymarket:`);
         for (const t of trades.slice(0, 5)) {
           const timestamp = t.timestamp || t.createdAt || "unknown";
-          console.log("-", timestamp, "|", t.side, "|", t.market?.slug?.slice(0, 40) || t.marketId?.slice(0, 20) || "unknown market");
+          console.log(
+            "-",
+            timestamp,
+            "|",
+            t.side,
+            "|",
+            t.market?.slug?.slice(0, 40) ||
+              t.marketId?.slice(0, 20) ||
+              "unknown market",
+          );
         }
       }
     } catch (error) {
-      console.log("Error fetching from Polymarket:", error instanceof Error ? error.message : error);
+      console.log(
+        "Error fetching from Polymarket:",
+        error instanceof Error ? error.message : error,
+      );
     }
   }
 

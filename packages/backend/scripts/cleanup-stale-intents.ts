@@ -12,11 +12,13 @@ async function cleanup() {
     .where(
       and(
         eq(executionIntents.status, "pending"),
-        lt(executionIntents.createdAt, oneHourAgo)
-      )
+        lt(executionIntents.createdAt, oneHourAgo),
+      ),
     );
 
-  console.log(`Found ${staleIntents.length} stale pending intents older than 1 hour`);
+  console.log(
+    `Found ${staleIntents.length} stale pending intents older than 1 hour`,
+  );
 
   // Mark them as skipped
   if (staleIntents.length > 0) {
@@ -29,8 +31,8 @@ async function cleanup() {
       .where(
         and(
           eq(executionIntents.status, "pending"),
-          lt(executionIntents.createdAt, oneHourAgo)
-        )
+          lt(executionIntents.createdAt, oneHourAgo),
+        ),
       );
     console.log("Marked stale intents as skipped");
   }
@@ -42,4 +44,3 @@ cleanup().catch((err) => {
   console.error("Error:", err);
   process.exit(1);
 });
-

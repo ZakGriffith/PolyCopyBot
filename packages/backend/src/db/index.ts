@@ -21,4 +21,3 @@ export const db = drizzle(queryClient, { schema });
 // Export schema for type inference
 export * from "./schema.js";
 export type Database = typeof db;
-

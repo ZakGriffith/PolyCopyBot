@@ -22,6 +22,7 @@ import {
   toDecimal,
 } from "../types/index.js";
 import Decimal from "decimal.js";
+import { getTradeActivityTracker } from "./rate-limiter.js";
 
 /**
  * Execution Engine
@@ -42,7 +43,7 @@ export class ExecutorService {
   private staleOrderCheckInterval: NodeJS.Timeout | null = null;
   private staleBuyCullerInterval: NodeJS.Timeout | null = null;
   private recoveryInterval: NodeJS.Timeout | null = null;
-  
+
   // Stale order timeout - cancel LIVE orders older than this (2 minutes default)
   private readonly STALE_ORDER_TIMEOUT_MS = 2 * 60 * 1000;
 
@@ -77,7 +78,7 @@ export class ExecutorService {
           max: config.safety.maxTradesPerMinute,
           duration: 60000,
         },
-      }
+      },
     );
 
     this.worker.on("completed", (job) => {
@@ -92,30 +93,30 @@ export class ExecutorService {
 
     // Recover any pending execution intents that were lost during restart
     await this.recoverPendingIntents();
-    
+
     // Start stale order cleanup (check every 30 seconds)
     this.staleOrderCheckInterval = setInterval(() => {
-      this.cancelStaleOrders().catch(err => 
-        console.error("[Executor] Error in stale order cleanup:", err)
+      this.cancelStaleOrders().catch((err) =>
+        console.error("[Executor] Error in stale order cleanup:", err),
       );
     }, 30 * 1000);
 
     // Periodic recovery so a transient crash or queue hiccup doesn't leave us with multi-minute backlog.
     // This is intentionally conservative (once per minute) to avoid thrashing.
     this.recoveryInterval = setInterval(() => {
-      this.recoverPendingIntents().catch(err =>
-        console.error("[Executor] Error in periodic intent recovery:", err)
+      this.recoverPendingIntents().catch((err) =>
+        console.error("[Executor] Error in periodic intent recovery:", err),
       );
     }, 60 * 1000);
 
     // Cull stale BUY intents that are sitting in the queue (check every 15 seconds).
     // This prevents the executor from being clogged by BUYs that are guaranteed to be skipped as TRADE_TOO_OLD.
     this.staleBuyCullerInterval = setInterval(() => {
-      this.cullStaleBuyIntents().catch(err =>
-        console.error("[Executor] Error culling stale BUY intents:", err)
+      this.cullStaleBuyIntents().catch((err) =>
+        console.error("[Executor] Error culling stale BUY intents:", err),
       );
     }, 15 * 1000);
-    
+
     // Run initial check after 10 seconds
     setTimeout(() => this.cancelStaleOrders().catch(() => {}), 10 * 1000);
     setTimeout(() => this.recoverPendingIntents().catch(() => {}), 10 * 1000);
@@ -144,8 +145,8 @@ export class ExecutorService {
         .where(
           and(
             inArray(executionIntents.status, ["pending", "queued"]),
-            sql`${executionIntents.createdAt} < NOW() - INTERVAL '30 seconds'`
-          )
+            sql`${executionIntents.createdAt} < NOW() - INTERVAL '30 seconds'`,
+          ),
         );
 
       const stuckExecutingIntents = await db
@@ -154,8 +155,8 @@ export class ExecutorService {
         .where(
           and(
             eq(executionIntents.status, "executing"),
-            sql`${executionIntents.updatedAt} < NOW() - INTERVAL '2 minutes'`
-          )
+            sql`${executionIntents.updatedAt} < NOW() - INTERVAL '2 minutes'`,
+          ),
         );
 
       // Special case: executing BUYs that are already stale by creation time.
@@ -169,11 +170,15 @@ export class ExecutorService {
             eq(executionIntents.status, "executing"),
             eq(executionIntents.side, "BUY"),
             sql`${executionIntents.createdAt} < NOW() - (${maxAgeSec} * INTERVAL '1 second')`,
-            sql`(${executionIntents.idempotencyKey} IS NULL OR ${executionIntents.idempotencyKey} NOT LIKE 'liquidate:%')`
-          )
+            sql`(${executionIntents.idempotencyKey} IS NULL OR ${executionIntents.idempotencyKey} NOT LIKE 'liquidate:%')`,
+          ),
         );
 
-      const intentsToRecover = [...pendingIntents, ...stuckExecutingIntents, ...staleExecutingBuys];
+      const intentsToRecover = [
+        ...pendingIntents,
+        ...stuckExecutingIntents,
+        ...staleExecutingBuys,
+      ];
 
       if (intentsToRecover.length === 0) {
         console.log("[Executor] No intents to recover");
@@ -182,7 +187,7 @@ export class ExecutorService {
 
       console.log(
         `[Executor] Recovering ${intentsToRecover.length} intents... ` +
-          `(pending/queued: ${pendingIntents.length}, stuck executing: ${stuckExecutingIntents.length}, stale executing BUY: ${staleExecutingBuys.length})`
+          `(pending/queued: ${pendingIntents.length}, stuck executing: ${stuckExecutingIntents.length}, stale executing BUY: ${staleExecutingBuys.length})`,
       );
 
       for (const intent of intentsToRecover) {
@@ -198,18 +203,27 @@ export class ExecutorService {
             state === "prioritized" ||
             state === "paused"
           ) {
-            console.log(`[Executor] Job ${intent.id} already in queue (${state}), skipping`);
+            console.log(
+              `[Executor] Job ${intent.id} already in queue (${state}), skipping`,
+            );
             continue;
           }
           // Job exists but in terminal state (completed/failed) - remove it and re-queue
-          console.log(`[Executor] Job ${intent.id} in terminal state (${state}), removing and re-queuing`);
+          console.log(
+            `[Executor] Job ${intent.id} in terminal state (${state}), removing and re-queuing`,
+          );
           await existingJob.remove();
         }
 
         // If this is an executing BUY that is already stale, skip it immediately.
         // (Do this BEFORE resetting status to pending/queued.)
-        const isLiquidation = intent.idempotencyKey?.startsWith("liquidate:") === true;
-        if (intent.status === "executing" && intent.side === "BUY" && !isLiquidation) {
+        const isLiquidation =
+          intent.idempotencyKey?.startsWith("liquidate:") === true;
+        if (
+          intent.status === "executing" &&
+          intent.side === "BUY" &&
+          !isLiquidation
+        ) {
           // Use the intent.createdAt (DB time) as the canonical age reference for recovery decisions.
           // It matches observed_trade.createdAt timing and avoids app/DB timezone issues.
           const ageMs = Date.now() - new Date(intent.createdAt).getTime();
@@ -232,10 +246,10 @@ export class ExecutorService {
                 intentAgeMs: ageMs,
                 intentAgeSec: (ageMs / 1000).toFixed(1),
                 maxAgeSec: MAX_TRADE_AGE_MS / 1000,
-              }
+              },
             );
             console.log(
-              `[Executor] Skipped stale executing BUY intent ${intent.id} during recovery (${(ageMs / 1000).toFixed(1)}s old)`
+              `[Executor] Skipped stale executing BUY intent ${intent.id} during recovery (${(ageMs / 1000).toFixed(1)}s old)`,
             );
             continue;
           }
@@ -271,10 +285,10 @@ export class ExecutorService {
                   tradeAgeMs,
                   tradeAgeSec: (tradeAgeMs / 1000).toFixed(1),
                   maxAgeSec: MAX_TRADE_AGE_MS / 1000,
-                }
+                },
               );
               console.log(
-                `[Executor] Skipped stale BUY intent ${intent.id} during recovery (${(tradeAgeMs / 1000).toFixed(1)}s old)`
+                `[Executor] Skipped stale BUY intent ${intent.id} during recovery (${(tradeAgeMs / 1000).toFixed(1)}s old)`,
               );
               continue;
             }
@@ -288,7 +302,8 @@ export class ExecutorService {
           .where(eq(executionIntents.id, intent.id));
 
         // Re-queue the intent
-        const isSellOrRedeem = intent.side === "SELL" || intent.side === "REDEEM";
+        const isSellOrRedeem =
+          intent.side === "SELL" || intent.side === "REDEEM";
         const priority = isSellOrRedeem ? 1 : 10;
         // NOTE: we re-compute isLiquidation above for BUY skip logic; reuse it here.
 
@@ -312,7 +327,7 @@ export class ExecutorService {
             backoff: isSellOrRedeem
               ? { type: "fixed", delay: 2000 }
               : { type: "exponential", delay: 1000 },
-          }
+          },
         );
 
         // Mark as queued after enqueue
@@ -321,10 +336,14 @@ export class ExecutorService {
           .set({ status: "queued", updatedAt: new Date() })
           .where(eq(executionIntents.id, intent.id));
 
-        console.log(`[Executor] Re-queued intent ${intent.id} (${intent.side})`);
+        console.log(
+          `[Executor] Re-queued intent ${intent.id} (${intent.side})`,
+        );
       }
 
-      console.log(`[Executor] Recovery complete - ${intentsToRecover.length} intents re-queued`);
+      console.log(
+        `[Executor] Recovery complete - ${intentsToRecover.length} intents re-queued`,
+      );
       return intentsToRecover.length;
     } catch (error) {
       console.error("[Executor] Error recovering pending intents:", error);
@@ -400,8 +419,8 @@ export class ExecutorService {
           inArray(executionIntents.status, ["pending", "queued"]),
           // Use DB clock to avoid app/DB timezone/clock skew issues
           sql`${executionIntents.createdAt} < NOW() - (${maxAgeSec} * INTERVAL '1 second')`,
-          sql`(${executionIntents.idempotencyKey} IS NULL OR ${executionIntents.idempotencyKey} NOT LIKE 'liquidate:%')`
-        )
+          sql`(${executionIntents.idempotencyKey} IS NULL OR ${executionIntents.idempotencyKey} NOT LIKE 'liquidate:%')`,
+        ),
       )
       .limit(200); // small batch to avoid long locks
 
@@ -435,11 +454,14 @@ export class ExecutorService {
             intentAgeMs: ageMs,
             intentAgeSec: (ageMs / 1000).toFixed(1),
             maxAgeSec: MAX_TRADE_AGE_MS / 1000,
-          }
+          },
         );
         culled++;
       } catch (e) {
-        console.warn(`[Executor] Failed to cull stale BUY intent ${intent.id}:`, e);
+        console.warn(
+          `[Executor] Failed to cull stale BUY intent ${intent.id}:`,
+          e,
+        );
       }
     }
 
@@ -458,7 +480,7 @@ export class ExecutorService {
     const startTime = Date.now();
 
     console.log(
-      `[Executor] Processing job ${job.id}: ${data.side} ${data.scaledSize} on market ${data.marketId}`
+      `[Executor] Processing job ${job.id}: ${data.side} ${data.scaledSize} on market ${data.marketId}`,
     );
 
     try {
@@ -473,7 +495,7 @@ export class ExecutorService {
 
         if (existingExecution.length > 0) {
           console.log(
-            `[Executor] Intent ${data.executionIntentId} already has an executed trade, marking completed (idempotent)`
+            `[Executor] Intent ${data.executionIntentId} already has an executed trade, marking completed (idempotent)`,
           );
           await this.updateIntentStatus(data.executionIntentId, "completed");
           return;
@@ -487,9 +509,13 @@ export class ExecutorService {
           .limit(1);
 
         const status = intentRow[0]?.status;
-        if (status === "completed" || status === "skipped" || status === "cancelled") {
+        if (
+          status === "completed" ||
+          status === "skipped" ||
+          status === "cancelled"
+        ) {
           console.log(
-            `[Executor] Intent ${data.executionIntentId} already terminal (${status}), skipping job`
+            `[Executor] Intent ${data.executionIntentId} already terminal (${status}), skipping job`,
           );
           return;
         }
@@ -503,8 +529,8 @@ export class ExecutorService {
           .where(
             and(
               eq(executionIntents.id, data.executionIntentId),
-              inArray(executionIntents.status, ["pending", "queued"])
-            )
+              inArray(executionIntents.status, ["pending", "queued"]),
+            ),
           )
           .returning({ id: executionIntents.id });
 
@@ -517,7 +543,7 @@ export class ExecutorService {
 
           const status = current[0]?.status;
           console.log(
-            `[Executor] Intent ${data.executionIntentId} not claimable (status=${status}), skipping job`
+            `[Executor] Intent ${data.executionIntentId} not claimable (status=${status}), skipping job`,
           );
           return;
         }
@@ -532,7 +558,7 @@ export class ExecutorService {
         if (validation.reason === "RATE_LIMIT_EXCEEDED") {
           const isSellOrRedeem = data.side === "SELL" || data.side === "REDEEM";
           console.log(
-            `[Executor] Rate limit hit for ${data.side} trade - will retry (${isSellOrRedeem ? "high priority" : "queued behind SELL/REDEEM"})`
+            `[Executor] Rate limit hit for ${data.side} trade - will retry (${isSellOrRedeem ? "high priority" : "queued behind SELL/REDEEM"})`,
           );
           // Reset intent status to pending so recovery can pick it up if needed
           await db
@@ -559,8 +585,13 @@ export class ExecutorService {
       // This can still happen if balance changes between validation and execution.
       const msg = error instanceof Error ? error.message : String(error);
       if (data.side === "BUY" && /insufficient|balance|not enough/i.test(msg)) {
-        console.warn(`[Executor] Insufficient balance error for job ${job.id} - skipping instead of failing: ${msg}`);
-        await this.skipTrade(data, "INSUFFICIENT_BALANCE", { message: msg, source: "executor" });
+        console.warn(
+          `[Executor] Insufficient balance error for job ${job.id} - skipping instead of failing: ${msg}`,
+        );
+        await this.skipTrade(data, "INSUFFICIENT_BALANCE", {
+          message: msg,
+          source: "executor",
+        });
         return;
       }
 
@@ -595,8 +626,12 @@ export class ExecutorService {
    * Validate execution against all safety rules
    */
   private async validateExecution(
-    data: ExecuteTradeJob
-  ): Promise<{ valid: boolean; reason?: SkipReason; details?: Record<string, unknown> }> {
+    data: ExecuteTradeJob,
+  ): Promise<{
+    valid: boolean;
+    reason?: SkipReason;
+    details?: Record<string, unknown>;
+  }> {
     // Load the intent for special-case handling (e.g., liquidation bypass)
     const intent = data.executionIntentId
       ? (
@@ -614,7 +649,8 @@ export class ExecutorService {
       : undefined;
 
     const isLiquidation =
-      !!intent?.idempotencyKey && intent.idempotencyKey.startsWith("liquidate:");
+      !!intent?.idempotencyKey &&
+      intent.idempotencyKey.startsWith("liquidate:");
 
     // 0. RULE: Block any markets with "Biden" in the name (stale/problematic data)
     const observedTrade = await db
@@ -622,9 +658,11 @@ export class ExecutorService {
       .from(observedTrades)
       .where(eq(observedTrades.id, data.observedTradeId))
       .limit(1);
-    
+
     if (observedTrade[0]?.marketQuestion?.toLowerCase().includes("biden")) {
-      console.log(`[Executor] Blocking trade - banned market: "${observedTrade[0].marketQuestion}"`);
+      console.log(
+        `[Executor] Blocking trade - banned market: "${observedTrade[0].marketQuestion}"`,
+      );
       return { valid: false, reason: "MARKET_BLOCKED" };
     }
 
@@ -634,17 +672,20 @@ export class ExecutorService {
     const MAX_TRADE_AGE_MS = (settingsForAge.buyMaxAgeSeconds || 60) * 1000;
     // NOTE: observed_trades table does not have observedAt; use createdAt (when our watcher saw it).
     if (data.side === "BUY" && observedTrade[0]?.createdAt) {
-      const tradeAge = Date.now() - new Date(observedTrade[0].createdAt).getTime();
+      const tradeAge =
+        Date.now() - new Date(observedTrade[0].createdAt).getTime();
       if (tradeAge > MAX_TRADE_AGE_MS) {
-        console.log(`[Executor] Skipping stale BUY trade - ${(tradeAge / 1000).toFixed(1)}s old (max: ${(MAX_TRADE_AGE_MS / 1000).toFixed(0)}s)`);
-        return { 
-          valid: false, 
+        console.log(
+          `[Executor] Skipping stale BUY trade - ${(tradeAge / 1000).toFixed(1)}s old (max: ${(MAX_TRADE_AGE_MS / 1000).toFixed(0)}s)`,
+        );
+        return {
+          valid: false,
           reason: "TRADE_TOO_OLD",
           details: {
             tradeAgeMs: tradeAge,
             tradeAgeSec: (tradeAge / 1000).toFixed(1),
             maxAgeSec: MAX_TRADE_AGE_MS / 1000,
-          }
+          },
         };
       }
     }
@@ -653,7 +694,12 @@ export class ExecutorService {
     // NOTE: manual/emergency jobs (e.g. Liquidate All) may bypass the kill switch.
     const killSwitch = await this.getSystemState("kill_switch_active");
     // Kill switch blocks BUYs only. SELL/REDEEM should still execute so we can exit/redeem safely.
-    if (killSwitch === true && data.side === "BUY" && !data.bypassKillSwitch && !isLiquidation) {
+    if (
+      killSwitch === true &&
+      data.side === "BUY" &&
+      !data.bypassKillSwitch &&
+      !isLiquidation
+    ) {
       return { valid: false, reason: "KILL_SWITCH_ACTIVE" };
     }
 
@@ -677,7 +723,8 @@ export class ExecutorService {
       // This is important for the special "execution wallet" watched-address row we create
       // purely for attribution of manual ops (we keep it paused so the watcher won't poll it).
       const isEmergencySellOrRedeem =
-        (data.side === "SELL" || data.side === "REDEEM") && (data.bypassKillSwitch || isLiquidation);
+        (data.side === "SELL" || data.side === "REDEEM") &&
+        (data.bypassKillSwitch || isLiquidation);
       if (!isEmergencySellOrRedeem) {
         return { valid: false, reason: "EXECUTION_DISABLED" };
       }
@@ -699,8 +746,8 @@ export class ExecutorService {
             eq(positions.watchedAddressId, data.watchedAddressId),
             eq(positions.marketId, data.marketId),
             eq(positions.outcomeId, data.outcomeId),
-            eq(positions.isOpen, true)
-          )
+            eq(positions.isOpen, true),
+          ),
         )
         .limit(1);
 
@@ -709,13 +756,18 @@ export class ExecutorService {
         // Use DB-backed runtime setting so dashboard updates apply immediately.
         // Fall back to env-config only if the setting is missing.
         const settings = await this.system.getSettings();
-        const maxOpenPositions = Number(settings.maxOpenPositions || config.safety.maxOpenPositions);
+        const maxOpenPositions = Number(
+          settings.maxOpenPositions || config.safety.maxOpenPositions,
+        );
 
         if (openPositionsCount >= maxOpenPositions) {
           return {
             valid: false,
             reason: "MAX_POSITIONS_REACHED",
-            details: { currentPositions: openPositionsCount, max: maxOpenPositions },
+            details: {
+              currentPositions: openPositionsCount,
+              max: maxOpenPositions,
+            },
           };
         }
       }
@@ -726,7 +778,9 @@ export class ExecutorService {
       const currentExposure = await this.getMarketExposure(data.marketId);
       // Exposure is measured in USD cost basis (sum of open positions.totalCost).
       // So the incremental exposure for a BUY is (scaledSize * sourcePrice).
-      const tradeCost = toDecimal(data.scaledSize).times(toDecimal(data.sourcePrice));
+      const tradeCost = toDecimal(data.scaledSize).times(
+        toDecimal(data.sourcePrice),
+      );
       const newExposure = toDecimal(currentExposure).plus(tradeCost);
 
       // Enforce BOTH:
@@ -738,7 +792,9 @@ export class ExecutorService {
         // NOTE: other safety rules still apply (kill switch, address enabled, etc).
         return { valid: true };
       }
-      const absoluteCap = toDecimal(settings.maxExposurePerMarket || config.safety.maxExposurePerMarket);
+      const absoluteCap = toDecimal(
+        settings.maxExposurePerMarket || config.safety.maxExposurePerMarket,
+      );
       const percentCap = toDecimal(settings.accountBalance || 0)
         .times(toDecimal(settings.maxMarketPercent || 0))
         .div(100);
@@ -762,32 +818,40 @@ export class ExecutorService {
       }
 
       // 5.5 Check available wallet balance (BUY only)
-      // In dry run, optionally enforce a simulated wallet balance to test low-fund behavior.
-      const enforceDryRunBalance = config.safety.dryRunEnforceBalance === true;
-      if (settings.dryRunMode !== true || enforceDryRunBalance) {
-        const estimatedCost = tradeCost; // we place a LIMIT order at sourcePrice
-        // Small buffer for fees/slippage; keep it small so $100 tests still place trades.
-        const buffer = Decimal.max(toDecimal("0.10"), estimatedCost.times(toDecimal("0.01"))); // max($0.10, 1%)
-        const required = estimatedCost.plus(buffer);
-        let available = toDecimal(settings.accountBalance || 0);
-        if (settings.dryRunMode === true) {
-          const openCost = await this.getOpenPositionsCost();
-          available = Decimal.max(toDecimal(0), available.minus(toDecimal(openCost)));
-        }
+      // In dry run, use the simulated wallet balance that tracks actual cash flow.
+      // In live mode, use the on-chain USDC.e balance.
+      const estimatedCost = tradeCost; // we place a LIMIT order at sourcePrice
+      // Small buffer for fees/slippage; keep it small so $100 tests still place trades.
+      const buffer = Decimal.max(
+        toDecimal("0.10"),
+        estimatedCost.times(toDecimal("0.01")),
+      ); // max($0.10, 1%)
+      const required = estimatedCost.plus(buffer);
+      
+      let available: Decimal;
+      if (settings.dryRunMode === true) {
+        // Dry run: use simulated wallet balance (tracks real cash flow through trades)
+        const simulatedBalance = await this.system.getSimulatedWalletBalance();
+        available = toDecimal(simulatedBalance);
+      } else {
+        // Live mode: use on-chain USDC.e balance
+        available = toDecimal(settings.accountBalance || 0);
+      }
 
-        if (available.lessThan(required)) {
-          return {
-            valid: false,
-            reason: "INSUFFICIENT_BALANCE",
-            details: {
-              available: available.toFixed(6),
-              estimatedCost: estimatedCost.toFixed(8),
-              buffer: buffer.toFixed(8),
-              required: required.toFixed(8),
-              note: settings.dryRunMode ? "DRY RUN balance check (simulated)" : "LIVE balance check (USDC.e)",
-            },
-          };
-        }
+      if (available.lessThan(required)) {
+        return {
+          valid: false,
+          reason: "INSUFFICIENT_BALANCE",
+          details: {
+            available: available.toFixed(2),
+            estimatedCost: estimatedCost.toFixed(2),
+            buffer: buffer.toFixed(2),
+            required: required.toFixed(2),
+            note: settings.dryRunMode
+              ? "DRY RUN: Simulated wallet balance (tracks cash flow)"
+              : "LIVE: On-chain USDC.e balance",
+          },
+        };
       }
     }
 
@@ -807,30 +871,36 @@ export class ExecutorService {
    */
   private async validatePrice(
     data: ExecuteTradeJob,
-    address: typeof watchedAddresses.$inferSelect
-  ): Promise<{ valid: boolean; reason?: SkipReason; details?: Record<string, unknown> }> {
+    address: typeof watchedAddresses.$inferSelect,
+  ): Promise<{
+    valid: boolean;
+    reason?: SkipReason;
+    details?: Record<string, unknown>;
+  }> {
     try {
-    const executionMode = config.safety.executionPriceMode || "SOURCE";
-    const maxSlippagePct = Number(config.safety.buyMaxSlippagePct ?? 0);
+      const executionMode = config.safety.executionPriceMode || "SOURCE";
+      const maxSlippagePct = Number(config.safety.buyMaxSlippagePct ?? 0);
 
-    // SELL trades ALWAYS execute - no price validation, exit positions immediately
-    if (data.side === "SELL") {
-      console.log(`[Executor] SELL trade - executing immediately (no price threshold)`);
-      if (executionMode === "CURRENT") {
-        const currentPrice = await this.client.getPrice(data.outcomeId);
-        if (currentPrice) {
-          data.executionPrice = currentPrice;
+      // SELL trades ALWAYS execute - no price validation, exit positions immediately
+      if (data.side === "SELL") {
+        console.log(
+          `[Executor] SELL trade - executing immediately (no price threshold)`,
+        );
+        if (executionMode === "CURRENT") {
+          const currentPrice = await this.client.getPrice(data.outcomeId);
+          if (currentPrice) {
+            data.executionPrice = currentPrice;
+          }
         }
+        return { valid: true };
       }
-      return { valid: true };
-    }
 
       // Fetch current price (only needed for BUY)
       const currentPrice = await this.client.getPrice(data.outcomeId);
 
       if (!currentPrice) {
         console.log(
-          `[Executor] Could not fetch current price for ${data.outcomeId}, proceeding with caution`
+          `[Executor] Could not fetch current price for ${data.outcomeId}, proceeding with caution`,
         );
         return { valid: true };
       }
@@ -851,18 +921,19 @@ export class ExecutorService {
       const { deviation, isUnfavorable, direction } = calculatePriceDeviation(
         data.sourcePrice,
         currentPrice,
-        data.side
+        data.side,
       );
 
       const threshold = parseFloat(address.priceDeviationThreshold);
 
       console.log(
         `[Executor] Price check [${data.side}]: source=${data.sourcePrice}, current=${currentPrice}, ` +
-          `deviation=${deviation}% (${direction}), threshold=${threshold}%, unfavorable=${isUnfavorable}`
+          `deviation=${deviation}% (${direction}), threshold=${threshold}%, unfavorable=${isUnfavorable}`,
       );
 
       const deviationPct = parseFloat(deviation);
-      const allowWithinSlippage = maxSlippagePct > 0 && deviationPct <= maxSlippagePct;
+      const allowWithinSlippage =
+        maxSlippagePct > 0 && deviationPct <= maxSlippagePct;
 
       if (isUnfavorable && deviationPct > threshold) {
         if (executionMode === "MARKET") {
@@ -883,11 +954,11 @@ export class ExecutorService {
             };
           }
           console.log(
-            `[Executor] MARKET BUY allowed within max slippage ${maxSlippagePct}% (deviation=${deviationPct}%)`
+            `[Executor] MARKET BUY allowed within max slippage ${maxSlippagePct}% (deviation=${deviationPct}%)`,
           );
         } else if (allowWithinSlippage) {
           console.log(
-            `[Executor] Allowing BUY despite unfavorable move (${deviationPct}%) within max slippage ${maxSlippagePct}%`
+            `[Executor] Allowing BUY despite unfavorable move (${deviationPct}%) within max slippage ${maxSlippagePct}%`,
           );
         } else {
           return {
@@ -930,19 +1001,19 @@ export class ExecutorService {
    */
   private async executeTrade(
     data: ExecuteTradeJob,
-    startTime: number
+    startTime: number,
   ): Promise<void> {
     // Get current market price before execution for comparison
     const preExecutionPrice = await this.client.getPrice(
       data.outcomeId,
-      data.side.toLowerCase() as "buy" | "sell"
+      data.side.toLowerCase() as "buy" | "sell",
     );
 
     console.log(
-      `[Executor] Executing trade: ${data.side} ${data.scaledSize} @ market ${data.marketId}`
+      `[Executor] Executing trade: ${data.side} ${data.scaledSize} @ market ${data.marketId}`,
     );
     console.log(
-      `[Executor] Price comparison - Whale: $${data.sourcePrice} | Current market: $${preExecutionPrice || "N/A"}`
+      `[Executor] Price comparison - Whale: $${data.sourcePrice} | Current market: $${preExecutionPrice || "N/A"}`,
     );
 
     // Place MARKET ORDER (FOK - Fill or Kill) - no price parameter
@@ -957,11 +1028,12 @@ export class ExecutorService {
 
     // Handle non-fills (FOK either fills 100% or fails completely)
     const filledSizeNum = parseFloat(result.filledSize || data.scaledSize);
-    
+
     if (result.status === "failed" || filledSizeNum === 0) {
       console.log(`[Executor] Market order did not fill (FOK failed)`);
       await this.skipTrade(data, "PRICE_MOVED_UNFAVORABLY", {
-        reason: "Market order (FOK) did not fill - insufficient liquidity or price moved",
+        reason:
+          "Market order (FOK) did not fill - insufficient liquidity or price moved",
         requestedSize: data.scaledSize,
         whalePrice: data.sourcePrice,
         marketPriceAtExecution: preExecutionPrice,
@@ -983,7 +1055,7 @@ export class ExecutorService {
       try {
         const livePrice = await this.client.getPrice(
           data.outcomeId,
-          data.side.toLowerCase() as "buy" | "sell"
+          data.side.toLowerCase() as "buy" | "sell",
         );
         if (livePrice) {
           result.avgPrice = livePrice;
@@ -1005,7 +1077,7 @@ export class ExecutorService {
         .abs()
         .toFixed(6);
     }
-    
+
     // Use actual filled size for all downstream calculations
     const actualFilledSize = result.filledSize || data.scaledSize;
 
@@ -1020,8 +1092,8 @@ export class ExecutorService {
           and(
             eq(positions.marketId, data.marketId),
             eq(positions.outcomeId, data.outcomeId),
-            eq(positions.watchedAddressId, data.watchedAddressId)
-          )
+            eq(positions.watchedAddressId, data.watchedAddressId),
+          ),
         )
         .limit(1);
 
@@ -1029,27 +1101,38 @@ export class ExecutorService {
         const avgEntryPrice = toDecimal(position[0].averageEntryPrice);
         const exitPrice = toDecimal(result.avgPrice || data.sourcePrice);
         const size = toDecimal(result.filledSize || data.scaledSize);
-        
+
         if (data.side === "REDEEM") {
           // For REDEEM: P/L = (1 - avgEntryPrice) * size (if winning outcome)
           // or P/L = -avgEntryPrice * size (if losing outcome)
           // Since we're redeeming, we assume winning outcome
-          realizedPnl = toDecimal("1").minus(avgEntryPrice).times(size).toFixed(8);
+          realizedPnl = toDecimal("1")
+            .minus(avgEntryPrice)
+            .times(size)
+            .toFixed(8);
         } else {
           // For SELL: P/L = (exitPrice - avgEntryPrice) * size
           realizedPnl = exitPrice.minus(avgEntryPrice).times(size).toFixed(8);
         }
-        
-        console.log(`[Executor] Calculated P/L for ${data.side}: $${realizedPnl} (entry: ${avgEntryPrice}, exit: ${exitPrice})`);
+
+        console.log(
+          `[Executor] Calculated P/L for ${data.side}: $${realizedPnl} (entry: ${avgEntryPrice}, exit: ${exitPrice})`,
+        );
       }
     }
 
     // Record executed trade (use null instead of undefined for optional fields)
     // DB enforces uniqueness by executionIntentId; if we hit a duplicate, treat as idempotent.
     // FOK orders are always "filled" (100%) if they succeed
-    const tradeStatus = result.status === "simulated" ? "filled" : (result.status || "filled");
-    
+    const tradeStatus =
+      result.status === "simulated" ? "filled" : result.status || "filled";
+
     try {
+      // Calculate total cost (size * price)
+      const totalCostValue = toDecimal(actualFilledSize)
+        .times(toDecimal(result.avgPrice))
+        .toFixed(8);
+
       await db.insert(executedTrades).values({
         executionIntentId: data.executionIntentId ?? null,
         watchedAddressId: data.watchedAddressId,
@@ -1063,6 +1146,7 @@ export class ExecutorService {
         requestedSize: data.scaledSize,
         executedSize: actualFilledSize,
         slippage,
+        totalCost: totalCostValue,
         realizedPnl,
         status: tradeStatus,
         executionLatencyMs: executionLatency,
@@ -1073,7 +1157,7 @@ export class ExecutorService {
       // postgres unique violation
       if (e?.code === "23505" && data.executionIntentId) {
         console.warn(
-          `[Executor] Duplicate executed_trades for intent ${data.executionIntentId} (unique constraint) - treating as idempotent`
+          `[Executor] Duplicate executed_trades for intent ${data.executionIntentId} (unique constraint) - treating as idempotent`,
         );
         await this.updateIntentStatus(data.executionIntentId, "completed");
         return;
@@ -1087,6 +1171,29 @@ export class ExecutorService {
     // Update position
     await this.updatePosition(data, result);
 
+    // Update simulated wallet balance (dry run mode only)
+    if (settings.dryRunMode) {
+      const filledSize = parseFloat(result.filledSize || data.scaledSize);
+      const avgPrice = parseFloat(result.avgPrice || data.sourcePrice);
+      
+      if (data.side === "BUY") {
+        // Deduct the cost of buying shares
+        const cost = filledSize * avgPrice;
+        await this.system.adjustSimulatedWalletBalance(-cost, `BUY ${filledSize.toFixed(2)} @ $${avgPrice.toFixed(4)}`);
+      } else if (data.side === "SELL") {
+        // Add proceeds from selling shares (includes P/L)
+        const proceeds = filledSize * avgPrice;
+        await this.system.adjustSimulatedWalletBalance(proceeds, `SELL ${filledSize.toFixed(2)} @ $${avgPrice.toFixed(4)}`);
+      } else if (data.side === "REDEEM") {
+        // Redemption at $1 per share for winning outcome
+        const proceeds = filledSize * 1.0;
+        await this.system.adjustSimulatedWalletBalance(proceeds, `REDEEM ${filledSize.toFixed(2)} shares`);
+      }
+    }
+
+    // Track execution for real-time stats
+    getTradeActivityTracker().trackExecuted();
+
     // Increment trade counter
     this.tradesThisMinute++;
 
@@ -1095,14 +1202,23 @@ export class ExecutorService {
     const ourPriceNum = parseFloat(result.avgPrice || data.sourcePrice);
     const priceDiff = ourPriceNum - whalePriceNum;
     const priceDiffPct = (priceDiff / whalePriceNum) * 100;
-    const priceDirection = data.side === "BUY" 
-      ? (priceDiff > 0 ? "WORSE (paid more)" : priceDiff < 0 ? "BETTER (paid less)" : "SAME")
-      : (priceDiff > 0 ? "BETTER (sold higher)" : priceDiff < 0 ? "WORSE (sold lower)" : "SAME");
+    const priceDirection =
+      data.side === "BUY"
+        ? priceDiff > 0
+          ? "WORSE (paid more)"
+          : priceDiff < 0
+            ? "BETTER (paid less)"
+            : "SAME"
+        : priceDiff > 0
+          ? "BETTER (sold higher)"
+          : priceDiff < 0
+            ? "WORSE (sold lower)"
+            : "SAME";
 
     console.log(
       `[Executor] ✓ Trade executed: ${result.orderId} (${executionLatency}ms)\n` +
-      `           Whale price: $${whalePriceNum.toFixed(4)} | Our price: $${ourPriceNum.toFixed(4)}\n` +
-      `           Difference: ${priceDiff >= 0 ? "+" : ""}$${priceDiff.toFixed(4)} (${priceDiffPct >= 0 ? "+" : ""}${priceDiffPct.toFixed(2)}%) - ${priceDirection}`
+        `           Whale price: $${whalePriceNum.toFixed(4)} | Our price: $${ourPriceNum.toFixed(4)}\n` +
+        `           Difference: ${priceDiff >= 0 ? "+" : ""}$${priceDiff.toFixed(4)} (${priceDiffPct >= 0 ? "+" : ""}${priceDiffPct.toFixed(2)}%) - ${priceDirection}`,
     );
   }
 
@@ -1112,7 +1228,7 @@ export class ExecutorService {
   private async skipTrade(
     data: ExecuteTradeJob,
     reason: SkipReason,
-    details?: Record<string, unknown>
+    details?: Record<string, unknown>,
   ): Promise<void> {
     console.log(`[Executor] Skipping trade: ${reason}`, details);
 
@@ -1148,7 +1264,7 @@ export class ExecutorService {
    */
   private async updatePosition(
     data: ExecuteTradeJob,
-    result: { filledSize?: string; avgPrice?: string }
+    result: { filledSize?: string; avgPrice?: string },
   ): Promise<void> {
     const filledSize = result.filledSize || data.scaledSize;
     const avgPrice = result.avgPrice || data.sourcePrice;
@@ -1163,8 +1279,8 @@ export class ExecutorService {
         and(
           eq(positions.watchedAddressId, data.watchedAddressId),
           eq(positions.marketId, data.marketId),
-          eq(positions.outcomeId, data.outcomeId)
-        )
+          eq(positions.outcomeId, data.outcomeId),
+        ),
       )
       .limit(1);
 
@@ -1183,7 +1299,9 @@ export class ExecutorService {
 
         const newSize = baseSize.plus(tradeSize);
         const newCost = baseCost.plus(tradeSize.times(tradePrice));
-        const newAvgPrice = newSize.isZero() ? toDecimal(0) : newCost.dividedBy(newSize);
+        const newAvgPrice = newSize.isZero()
+          ? toDecimal(0)
+          : newCost.dividedBy(newSize);
 
         await db
           .update(positions)
@@ -1265,7 +1383,7 @@ export class ExecutorService {
       let marketSlug = data.marketSlug;
       let marketQuestion = data.marketQuestion;
       let outcomeName = data.outcomeName;
-      
+
       // Only fetch fresh data if we don't have the question from observed trade
       if (!marketQuestion) {
         try {
@@ -1273,9 +1391,11 @@ export class ExecutorService {
           if (market && market.question) {
             marketSlug = market.slug;
             marketQuestion = market.question;
-            
+
             if (market.tokens && Array.isArray(market.tokens)) {
-              const token = market.tokens.find((t: any) => t.token_id === data.outcomeId);
+              const token = market.tokens.find(
+                (t: any) => t.token_id === data.outcomeId,
+              );
               outcomeName = token?.outcome || outcomeName;
             }
           }
@@ -1283,57 +1403,74 @@ export class ExecutorService {
           console.warn(`[Executor] Failed to fetch fresh market data`);
         }
       }
-      
+
       // Validate we have market data
       if (!marketQuestion) {
-        console.warn(`[Executor] Cannot create position: no market data available for ${data.marketId}`);
+        console.warn(
+          `[Executor] Cannot create position: no market data available for ${data.marketId}`,
+        );
         await this.logSystemError({
           component: "executor",
           severity: "warning",
           errorCode: "POSITION_TRACKING_FAILED",
           message: `Position not created: no market data for ${data.marketId}`,
-          context: { marketId: data.marketId, observedTradeId: data.observedTradeId, watchedAddressId: data.watchedAddressId },
+          context: {
+            marketId: data.marketId,
+            observedTradeId: data.observedTradeId,
+            watchedAddressId: data.watchedAddressId,
+          },
         });
         return;
       }
 
       // Check for banned markets
       if (marketQuestion.toLowerCase().includes("biden")) {
-        console.warn(`[Executor] BLOCKED position creation - banned market: "${marketQuestion}"`);
+        console.warn(
+          `[Executor] BLOCKED position creation - banned market: "${marketQuestion}"`,
+        );
         return; // Don't log error, just skip silently
       }
 
       // Use upsert to handle race condition where two concurrent BUYs both try to create
       const tradeSizeStr = tradeSize.toFixed(8);
       const tradeCostStr = tradeSize.times(tradePrice).toFixed(8);
-      
-      await db.insert(positions).values({
-        watchedAddressId: data.watchedAddressId,
-        marketId: data.marketId,
-        marketSlug: marketSlug,
-        marketQuestion: marketQuestion,
-        outcomeName: outcomeName,
-        outcomeId: data.outcomeId,
-        size: tradeSizeStr,
-        averageEntryPrice: tradePrice.toFixed(8),
-        totalCost: tradeCostStr,
-        lastPrice: avgPrice,
-      }).onConflictDoUpdate({
-        target: [positions.watchedAddressId, positions.marketId, positions.outcomeId],
-        set: {
-          // If position already exists (race condition), add to it instead
-          // Cast back to numeric for the math, then to text for storage
-          size: sql`(COALESCE(${positions.size}::numeric, 0) + ${tradeSizeStr}::numeric)`,
-          totalCost: sql`(COALESCE(${positions.totalCost}::numeric, 0) + ${tradeCostStr}::numeric)`,
-          averageEntryPrice: sql`((COALESCE(${positions.totalCost}::numeric, 0) + ${tradeCostStr}::numeric) / NULLIF(COALESCE(${positions.size}::numeric, 0) + ${tradeSizeStr}::numeric, 0))`,
+
+      await db
+        .insert(positions)
+        .values({
+          watchedAddressId: data.watchedAddressId,
+          marketId: data.marketId,
+          marketSlug: marketSlug,
+          marketQuestion: marketQuestion,
+          outcomeName: outcomeName,
+          outcomeId: data.outcomeId,
+          size: tradeSizeStr,
+          averageEntryPrice: tradePrice.toFixed(8),
+          totalCost: tradeCostStr,
           lastPrice: avgPrice,
-          isOpen: true,
-          closedAt: sql`NULL`,
-          updatedAt: new Date(),
-        },
-      });
-      
-      console.log(`[Executor] Created/updated position: ${marketQuestion} - ${outcomeName || 'Unknown'} (${tradeSize.toFixed(2)} shares)`);
+        })
+        .onConflictDoUpdate({
+          target: [
+            positions.watchedAddressId,
+            positions.marketId,
+            positions.outcomeId,
+          ],
+          set: {
+            // If position already exists (race condition), add to it instead
+            // Cast back to numeric for the math, then to text for storage
+            size: sql`(COALESCE(${positions.size}::numeric, 0) + ${tradeSizeStr}::numeric)`,
+            totalCost: sql`(COALESCE(${positions.totalCost}::numeric, 0) + ${tradeCostStr}::numeric)`,
+            averageEntryPrice: sql`((COALESCE(${positions.totalCost}::numeric, 0) + ${tradeCostStr}::numeric) / NULLIF(COALESCE(${positions.size}::numeric, 0) + ${tradeSizeStr}::numeric, 0))`,
+            lastPrice: avgPrice,
+            isOpen: true,
+            closedAt: sql`NULL`,
+            updatedAt: new Date(),
+          },
+        });
+
+      console.log(
+        `[Executor] Created/updated position: ${marketQuestion} - ${outcomeName || "Unknown"} (${tradeSize.toFixed(2)} shares)`,
+      );
     }
 
     // After any BUY, update max invested high water mark for this wallet
@@ -1346,7 +1483,9 @@ export class ExecutorService {
    * Update the max invested high water mark for a watched address
    * Called after BUY trades to track peak capital usage
    */
-  private async updateMaxInvestedAmount(watchedAddressId: string): Promise<void> {
+  private async updateMaxInvestedAmount(
+    watchedAddressId: string,
+  ): Promise<void> {
     try {
       // Calculate current total invested (sum of open position costs)
       const result = await db
@@ -1357,8 +1496,8 @@ export class ExecutorService {
         .where(
           and(
             eq(positions.watchedAddressId, watchedAddressId),
-            eq(positions.isOpen, true)
-          )
+            eq(positions.isOpen, true),
+          ),
         );
 
       const currentInvested = parseFloat(result[0]?.totalInvested || "0");
@@ -1382,7 +1521,9 @@ export class ExecutorService {
           })
           .where(eq(watchedAddresses.id, watchedAddressId));
 
-        console.log(`[Executor] Updated max invested for wallet: $${currentMax.toFixed(2)} → $${currentInvested.toFixed(2)}`);
+        console.log(
+          `[Executor] Updated max invested for wallet: $${currentMax.toFixed(2)} → $${currentInvested.toFixed(2)}`,
+        );
       }
     } catch (error) {
       // Non-critical, just log and continue
@@ -1453,11 +1594,11 @@ export class ExecutorService {
    */
   private async updateIntentStatus(
     intentId: string | null | undefined,
-    status: string
+    status: string,
   ): Promise<void> {
     // Skip if no intent ID (e.g., manual liquidations)
     if (!intentId) return;
-    
+
     await db
       .update(executionIntents)
       .set({
@@ -1487,7 +1628,9 @@ export class ExecutorService {
         errorCode: params.errorCode,
         message: params.message,
         stackTrace: params.stackTrace,
-        context: params.context ? JSON.parse(JSON.stringify(params.context)) : null,
+        context: params.context
+          ? JSON.parse(JSON.stringify(params.context))
+          : null,
       });
     } catch (error) {
       console.error("[Executor] Failed to log system error:", error);
@@ -1501,7 +1644,7 @@ export class ExecutorService {
   async cancelStaleOrders(): Promise<{ checked: number; cancelled: number }> {
     const cutoffTime = new Date(Date.now() - this.STALE_ORDER_TIMEOUT_MS);
     const cutoffIso = cutoffTime.toISOString();
-    
+
     // Find LIVE orders older than the cutoff
     const staleOrders = await db
       .select()
@@ -1509,20 +1652,24 @@ export class ExecutorService {
       .where(
         and(
           eq(executedTrades.status, "LIVE"),
-          sql`${executedTrades.createdAt} < ${cutoffIso}::timestamp`
-        )
+          sql`${executedTrades.createdAt} < ${cutoffIso}::timestamp`,
+        ),
       );
 
     if (staleOrders.length === 0) {
       return { checked: 0, cancelled: 0 };
     }
 
-    console.log(`[Executor] Found ${staleOrders.length} stale LIVE orders to cancel`);
+    console.log(
+      `[Executor] Found ${staleOrders.length} stale LIVE orders to cancel`,
+    );
 
     let cancelled = 0;
     for (const order of staleOrders) {
       if (!order.orderId) {
-        console.warn(`[Executor] Stale order ${order.id} has no orderId, marking as CANCELLED`);
+        console.warn(
+          `[Executor] Stale order ${order.id} has no orderId, marking as CANCELLED`,
+        );
         await db
           .update(executedTrades)
           .set({ status: "CANCELLED", updatedAt: new Date() })
@@ -1534,7 +1681,7 @@ export class ExecutorService {
       try {
         // Try to cancel on Polymarket
         const success = await this.client.cancelOrder(order.orderId);
-        
+
         if (success) {
           console.log(`[Executor] Cancelled stale order ${order.orderId}`);
           await db
@@ -1543,7 +1690,9 @@ export class ExecutorService {
             .where(eq(executedTrades.id, order.id));
           cancelled++;
         } else {
-          console.warn(`[Executor] Failed to cancel order ${order.orderId}, may already be filled or cancelled`);
+          console.warn(
+            `[Executor] Failed to cancel order ${order.orderId}, may already be filled or cancelled`,
+          );
           // Check the order status on Polymarket
           // For now, just mark it as cancelled in our DB
           await db
@@ -1553,7 +1702,10 @@ export class ExecutorService {
           cancelled++;
         }
       } catch (error) {
-        console.error(`[Executor] Error cancelling order ${order.orderId}:`, error);
+        console.error(
+          `[Executor] Error cancelling order ${order.orderId}:`,
+          error,
+        );
         // Still mark as cancelled in our DB to prevent repeated attempts
         await db
           .update(executedTrades)
@@ -1563,11 +1715,13 @@ export class ExecutorService {
       }
 
       // Small delay between cancellations
-      await new Promise(r => setTimeout(r, 500));
+      await new Promise((r) => setTimeout(r, 500));
     }
 
     if (cancelled > 0) {
-      console.log(`[Executor] Cancelled ${cancelled}/${staleOrders.length} stale orders`);
+      console.log(
+        `[Executor] Cancelled ${cancelled}/${staleOrders.length} stale orders`,
+      );
     }
 
     return { checked: staleOrders.length, cancelled };
@@ -1583,4 +1737,3 @@ export function getExecutorService(): ExecutorService {
   }
   return executorInstance;
 }
-

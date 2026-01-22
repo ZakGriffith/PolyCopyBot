@@ -16,7 +16,9 @@ export function classifyMarketType(input: {
   if (
     text.includes(" vs ") ||
     text.includes(" vs.") ||
-    /(nba|nfl|nhl|mlb|mls|ufc|premier-league|la-liga|bundesliga|serie-a|champions-league)/i.test(text)
+    /(nba|nfl|nhl|mlb|mls|ufc|premier-league|la-liga|bundesliga|serie-a|champions-league)/i.test(
+      text,
+    )
   ) {
     return "sports";
   }
@@ -24,7 +26,7 @@ export function classifyMarketType(input: {
   // Crypto
   if (
     /(bitcoin|btc|ethereum|eth|solana|sol|xrp|doge|meme|crypto|memecoin|bsc|polygon|matic)/i.test(
-      text
+      text,
     ) ||
     /(\bup\/down\b|\bupdown\b)/i.test(text)
   ) {
@@ -34,7 +36,7 @@ export function classifyMarketType(input: {
   // Politics
   if (
     /(election|president|presidential|senate|congress|parliament|prime minister|white house|campaign|polls|democrat|republican|trump|biden|rfk|kamala)/i.test(
-      text
+      text,
     )
   ) {
     return "politics";
@@ -63,4 +65,3 @@ export function bucketExpiryAtOpen(params: {
   if (hours < 24) return "medium";
   return "long";
 }
-

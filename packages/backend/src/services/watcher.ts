@@ -27,6 +27,7 @@ import { sql } from "drizzle-orm";
 import { Queue } from "bullmq";
 import Decimal from "decimal.js";
 import { classifyMarketType } from "../utils/marketClassification.js";
+import { getTradeActivityTracker } from "./rate-limiter.js";
 
 /**
  * Trade Watcher Service
@@ -48,6 +49,7 @@ export class WatcherService {
   private lastPollTime: Map<string, number> = new Map();
   private initialPositionsByAddress: Map<string, Set<string>> = new Map();
   private initialPositionsLoaded = false;
+  private activeAddressCount = 0;
 
   constructor() {
     this.executionQueue = new Queue("execution", {
@@ -69,11 +71,17 @@ export class WatcherService {
   /**
    * Get watcher status including uptime
    */
-  getStatus(): { isRunning: boolean; startedAt: string | null; uptimeMs: number | null } {
+  getStatus(): {
+    isRunning: boolean;
+    startedAt: string | null;
+    uptimeMs: number | null;
+    activeAddresses: number;
+  } {
     return {
       isRunning: this.isRunning,
       startedAt: this.startedAt?.toISOString() ?? null,
       uptimeMs: this.startedAt ? Date.now() - this.startedAt.getTime() : null,
+      activeAddresses: this.activeAddressCount,
     };
   }
 
@@ -87,7 +95,7 @@ export class WatcherService {
     }
 
     console.log("[Watcher] Starting watcher service...");
-    
+
     // Reinitialize queue (in case it was closed by a reset)
     this.executionQueue = new Queue("execution", {
       connection: {
@@ -104,7 +112,7 @@ export class WatcherService {
       },
     });
     console.log("[Watcher] Queue reinitialized");
-    
+
     this.isRunning = true;
     this.startedAt = new Date();
 
@@ -117,11 +125,11 @@ export class WatcherService {
     // Start polling interval
     this.pollInterval = setInterval(
       () => this.pollAllAddresses(),
-      config.polling.intervalMs
+      config.polling.intervalMs,
     );
 
     console.log(
-      `[Watcher] Started, polling every ${config.polling.intervalMs}ms`
+      `[Watcher] Started, polling every ${config.polling.intervalMs}ms`,
     );
   }
 
@@ -141,8 +149,8 @@ export class WatcherService {
           eq(watchedAddresses.isActive, true),
           isNull(watchedAddresses.removedAt),
           // Only snapshot wallets we will actively poll
-          eq(watchedAddresses.executionEnabled, true)
-        )
+          eq(watchedAddresses.executionEnabled, true),
+        ),
       );
 
     if (addresses.length === 0) {
@@ -154,33 +162,31 @@ export class WatcherService {
     await this.runWithConcurrency(addresses, concurrency, async (address) => {
       try {
         const positions = await this.client.getUserPositions(
-          address.proxyWallet || address.address
+          address.proxyWallet || address.address,
         );
         const openPositions = positions.filter(
-          (p: any) => Number(p.size) > 0 && p.conditionId && p.asset
+          (p: any) => Number(p.size) > 0 && p.conditionId && p.asset,
         );
         const keys = new Set(
-          openPositions.map(
-            (p: any) => `${p.conditionId}:${String(p.asset)}`
-          )
+          openPositions.map((p: any) => `${p.conditionId}:${String(p.asset)}`),
         );
         if (keys.size > 0) {
           this.initialPositionsByAddress.set(address.id, keys);
         }
         console.log(
-          `[Watcher] Seeded ${keys.size} existing positions for ${address.label || address.address}`
+          `[Watcher] Seeded ${keys.size} existing positions for ${address.label || address.address}`,
         );
       } catch (error) {
         console.warn(
           `[Watcher] Failed to snapshot positions for ${address.address}:`,
-          error
+          error,
         );
       }
     });
 
     this.initialPositionsLoaded = true;
     console.log(
-      `[Watcher] Existing position snapshot loaded for ${addresses.length} addresses`
+      `[Watcher] Existing position snapshot loaded for ${addresses.length} addresses`,
     );
   }
 
@@ -216,9 +222,12 @@ export class WatcherService {
             eq(watchedAddresses.isActive, true),
             isNull(watchedAddresses.removedAt),
             // Do not poll paused wallets
-            eq(watchedAddresses.executionEnabled, true)
-          )
+            eq(watchedAddresses.executionEnabled, true),
+          ),
         );
+
+      // Track count for status reporting
+      this.activeAddressCount = addresses.length;
 
       if (addresses.length === 0) {
         return;
@@ -229,7 +238,9 @@ export class WatcherService {
       const concurrency = Math.max(1, config.polling.addressConcurrency || 1);
       const queue = addresses.filter((address) => {
         const lastPoll = this.lastPollTime.get(address.id);
-        return !(lastPoll && Date.now() - lastPoll < config.polling.intervalMs / 2);
+        return !(
+          lastPoll && Date.now() - lastPoll < config.polling.intervalMs / 2
+        );
       });
 
       await this.runWithConcurrency(queue, concurrency, async (address) => {
@@ -239,7 +250,7 @@ export class WatcherService {
         } catch (error) {
           console.error(
             `[Watcher] Error polling address ${address.address}:`,
-            error
+            error,
           );
         }
       });
@@ -251,31 +262,36 @@ export class WatcherService {
   private async runWithConcurrency<T>(
     items: T[],
     limit: number,
-    worker: (item: T) => Promise<void>
+    worker: (item: T) => Promise<void>,
   ): Promise<void> {
     if (items.length === 0) return;
     const queue = [...items];
-    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (queue.length) {
-        const item = queue.shift();
-        if (!item) return;
-        await worker(item);
-      }
-    });
+    const runners = Array.from(
+      { length: Math.min(limit, items.length) },
+      async () => {
+        while (queue.length) {
+          const item = queue.shift();
+          if (!item) return;
+          await worker(item);
+        }
+      },
+    );
     await Promise.all(runners);
   }
 
   /**
    * Poll a single address for new trades
    */
-  private async pollAddress(address: (typeof watchedAddresses.$inferSelect)): Promise<void> {
+  private async pollAddress(
+    address: typeof watchedAddresses.$inferSelect,
+  ): Promise<void> {
     // Use stored proxy wallet if available (saves API call for discovery)
     const addressToQuery = address.proxyWallet || address.address;
-    
+
     const trades = await this.client.getTradesByAddress(addressToQuery, {
-      limit: 15,
+      limit: config.polling.tradeLimit,
     });
-    
+
     // If we discovered a proxy wallet and don't have one stored, save it
     if (!address.proxyWallet && trades.length > 0 && trades[0].taker) {
       const discoveredProxyWallet = trades[0].taker.toLowerCase();
@@ -284,7 +300,9 @@ export class WatcherService {
           .update(watchedAddresses)
           .set({ proxyWallet: discoveredProxyWallet, updatedAt: new Date() })
           .where(eq(watchedAddresses.id, address.id));
-        console.log(`[Watcher] Saved proxy wallet for ${address.address}: ${discoveredProxyWallet}`);
+        console.log(
+          `[Watcher] Saved proxy wallet for ${address.address}: ${discoveredProxyWallet}`,
+        );
       }
     }
 
@@ -296,18 +314,15 @@ export class WatcherService {
     if (newTrades.length === 0) return;
 
     console.log(
-      `[Watcher] Found ${newTrades.length} new trades for ${address.label || address.address}`
+      `[Watcher] Found ${newTrades.length} new trades for ${address.label || address.address}`,
     );
 
     // Process each new trade
     for (const trade of newTrades) {
       try {
-    await this.ingestTrade(trade, address);
+        await this.ingestTrade(trade, address);
       } catch (error) {
-        console.error(
-          `[Watcher] Error processing trade ${trade.id}:`,
-          error
-        );
+        console.error(`[Watcher] Error processing trade ${trade.id}:`, error);
       }
     }
 
@@ -330,7 +345,7 @@ export class WatcherService {
    */
   private filterNewTrades(
     trades: PolymarketTrade[],
-    lastObservedTradeId: string | null
+    lastObservedTradeId: string | null,
   ): PolymarketTrade[] {
     if (!lastObservedTradeId) {
       // First time observing, only process the most recent trade
@@ -354,12 +369,12 @@ export class WatcherService {
    */
   async ingestTrade(
     trade: PolymarketTrade,
-    address: (typeof watchedAddresses.$inferSelect),
-    streamReceivedAt?: Date
+    address: typeof watchedAddresses.$inferSelect,
+    streamReceivedAt?: Date,
   ): Promise<void> {
     // Normalize the trade
     const normalized = this.normalizeTrade(trade, address.address);
-    
+
     // Skip invalid trades
     if (!normalized) {
       return;
@@ -397,19 +412,24 @@ export class WatcherService {
       if (market) {
         marketSlug = marketSlug || market.slug;
         marketQuestion = marketQuestion || market.question;
-        outcomeName = outcomeName || this.getOutcomeName(market, normalized.outcomeId);
+        outcomeName =
+          outcomeName || this.getOutcomeName(market, normalized.outcomeId);
       }
     }
 
     // RULE: Skip any markets with "Biden" in the name (stale/problematic data)
     // Also skip if we couldn't get market name - safer to skip unknown markets
     if (!marketQuestion) {
-      console.log(`[Watcher] Skipping trade - no market data available for ${normalized.marketId}`);
+      console.log(
+        `[Watcher] Skipping trade - no market data available for ${normalized.marketId}`,
+      );
       return;
     }
-    
+
     if (marketQuestion.toLowerCase().includes("biden")) {
-      console.log(`[Watcher] Skipping trade - blocked market: "${marketQuestion}"`);
+      console.log(
+        `[Watcher] Skipping trade - blocked market: "${marketQuestion}"`,
+      );
       return;
     }
 
@@ -436,8 +456,11 @@ export class WatcherService {
       .returning();
 
     console.log(
-      `[Watcher] Observed trade: ${normalized.side} ${normalized.size} @ ${normalized.price}`
+      `[Watcher] Observed trade: ${normalized.side} ${normalized.size} @ ${normalized.price}`,
     );
+
+    // Track this observation for real-time stats
+    getTradeActivityTracker().trackObserved();
 
     // Always run intent creation logic so watcher-side filters are recorded as skipped trades
     await this.createExecutionIntent(observedTrade!, address);
@@ -475,6 +498,9 @@ export class WatcherService {
       thresholdAtTime: null,
       createdAt: new Date(),
     });
+
+    // Track skip for real-time stats
+    getTradeActivityTracker().trackSkipped();
   }
 
   /**
@@ -482,7 +508,7 @@ export class WatcherService {
    */
   private normalizeTrade(
     trade: PolymarketTrade,
-    sourceAddress: string
+    sourceAddress: string,
   ): NormalizedTrade | null {
     try {
       // Validate required fields
@@ -497,7 +523,7 @@ export class WatcherService {
 
       const price = toDecimal(trade.price || "0");
       const size = toDecimal(trade.size || "0");
-      
+
       if (size.isZero()) {
         console.log(`[Watcher] Skipping trade with zero size: ${trade.id}`);
         return null;
@@ -545,7 +571,7 @@ export class WatcherService {
    */
   private getOutcomeName(
     market: { outcomes?: string[] } | null,
-    outcomeId: string
+    outcomeId: string,
   ): string | undefined {
     if (!market?.outcomes) return undefined;
     // This is a simplification - actual mapping would depend on token structure
@@ -569,9 +595,13 @@ export class WatcherService {
     const settings = await getSystemService().getSettings();
 
     return {
-      accountBalance: Number(settings.accountBalance) || config.positionSizing.accountBalance,
-      tradePercent: Number(settings.tradePercent) || config.positionSizing.tradePercent,
-      maxMarketPercent: Number(settings.maxMarketPercent) || config.positionSizing.maxMarketPercent,
+      accountBalance:
+        Number(settings.accountBalance) || config.positionSizing.accountBalance,
+      tradePercent:
+        Number(settings.tradePercent) || config.positionSizing.tradePercent,
+      maxMarketPercent:
+        Number(settings.maxMarketPercent) ||
+        config.positionSizing.maxMarketPercent,
       tradingBasePnlOffset: Number(settings.tradingBasePnlOffset) || 0,
     };
   }
@@ -582,9 +612,16 @@ export class WatcherService {
    * We use the real USDC.e balance, not a calculated value that subtracts P/L.
    * This ensures you can always trade with your available funds regardless of past losses.
    */
-  private async getTradingBase(): Promise<{ tradingBase: number; settings: { accountBalance: number; tradePercent: number; maxMarketPercent: number } }> {
+  private async getTradingBase(): Promise<{
+    tradingBase: number;
+    settings: {
+      accountBalance: number;
+      tradePercent: number;
+      maxMarketPercent: number;
+    };
+  }> {
     const settings = await this.getPositionSizingSettings();
-    
+
     // Use actual wallet balance for position sizing
     // This is fetched from the blockchain periodically by the system service
     const tradingBase = settings.accountBalance;
@@ -598,10 +635,7 @@ export class WatcherService {
     const result = await db
       .select({ total: sql<string>`COALESCE(SUM(total_cost::numeric), 0)` })
       .from(positions)
-      .where(and(
-        eq(positions.marketId, marketId),
-        eq(positions.isOpen, true)
-      ));
+      .where(and(eq(positions.marketId, marketId), eq(positions.isOpen, true)));
     return parseFloat(result[0]?.total || "0");
   }
 
@@ -610,12 +644,14 @@ export class WatcherService {
    */
   private async createExecutionIntent(
     observed: typeof observedTrades.$inferSelect,
-    address: typeof watchedAddresses.$inferSelect
+    address: typeof watchedAddresses.$inferSelect,
   ): Promise<void> {
     // Check global kill switch
     const killSwitch = await this.getSystemState("kill_switch_active");
     if (killSwitch === true && observed.side === "BUY") {
-      console.log("[Watcher] Kill switch active, not creating BUY execution intent");
+      console.log(
+        "[Watcher] Kill switch active, not creating BUY execution intent",
+      );
       await this.recordWatcherSkip({
         observed,
         address,
@@ -627,13 +663,14 @@ export class WatcherService {
 
     // Check if trade was detected too late (BUY only - SELL/REDEEM should always execute)
     if (observed.side === "BUY" && observed.executedAt) {
-      const buyMaxAgeSeconds = Number(await this.getSystemState("buy_max_age_seconds")) || 60;
+      const buyMaxAgeSeconds =
+        Number(await this.getSystemState("buy_max_age_seconds")) || 60;
       const tradeAgeMs = Date.now() - new Date(observed.executedAt).getTime();
       const tradeAgeSec = tradeAgeMs / 1000;
-      
+
       if (tradeAgeSec > buyMaxAgeSeconds) {
         console.log(
-          `[Watcher] Trade detected too late (${tradeAgeSec.toFixed(1)}s > ${buyMaxAgeSeconds}s limit), skipping BUY`
+          `[Watcher] Trade detected too late (${tradeAgeSec.toFixed(1)}s > ${buyMaxAgeSeconds}s limit), skipping BUY`,
         );
         await this.recordWatcherSkip({
           observed,
@@ -653,7 +690,9 @@ export class WatcherService {
 
     // Per-address pause toggle (UI: Pause/Resume). If disabled, don't even enqueue intents.
     if (!address.executionEnabled) {
-      console.log(`[Watcher] Address execution disabled (${address.address}), skipping intent`);
+      console.log(
+        `[Watcher] Address execution disabled (${address.address}), skipping intent`,
+      );
       await this.recordWatcherSkip({
         observed,
         address,
@@ -675,14 +714,14 @@ export class WatcherService {
               eq(positions.watchedAddressId, address.id),
               eq(positions.marketId, observed.marketId),
               eq(positions.outcomeId, observed.outcomeId),
-              eq(positions.isOpen, true)
-            )
+              eq(positions.isOpen, true),
+            ),
           )
           .limit(1);
 
         if (localPosition.length === 0) {
           console.log(
-            `[Watcher] Skipping trade on existing position at startup (${observed.marketId}:${observed.outcomeId})`
+            `[Watcher] Skipping trade on existing position at startup (${observed.marketId}:${observed.outcomeId})`,
           );
           await this.recordWatcherSkip({
             observed,
@@ -698,7 +737,7 @@ export class WatcherService {
           return;
         } else {
           console.log(
-            `[Watcher] Existing position at startup, but local position is open - allowing trade (${observed.marketId}:${observed.outcomeId})`
+            `[Watcher] Existing position at startup, but local position is open - allowing trade (${observed.marketId}:${observed.outcomeId})`,
           );
         }
       }
@@ -706,7 +745,7 @@ export class WatcherService {
 
     // Calculate scaled size based on trade type
     let scaledSize: string;
-    
+
     if (observed.side === "BUY") {
       // --------------------------------------------------------------------
       // Policy knobs (runtime-adjustable)
@@ -728,17 +767,23 @@ export class WatcherService {
         marketQuestion: observed.marketQuestion,
         marketSlug: observed.marketSlug,
       });
-      const allowSports = (await this.getSystemState("allow_market_sports")) !== false;
-      const allowCrypto = (await this.getSystemState("allow_market_crypto")) !== false;
-      const allowPolitics = (await this.getSystemState("allow_market_politics")) !== false;
-      const allowOther = (await this.getSystemState("allow_market_other")) !== false;
+      const allowSports =
+        (await this.getSystemState("allow_market_sports")) !== false;
+      const allowCrypto =
+        (await this.getSystemState("allow_market_crypto")) !== false;
+      const allowPolitics =
+        (await this.getSystemState("allow_market_politics")) !== false;
+      const allowOther =
+        (await this.getSystemState("allow_market_other")) !== false;
       const allowed =
         (marketType === "sports" && allowSports) ||
         (marketType === "crypto" && allowCrypto) ||
         (marketType === "politics" && allowPolitics) ||
         (marketType === "other" && allowOther);
       if (!allowed) {
-        console.log(`[Watcher] BUY blocked by market type policy (${marketType}), skipping intent`);
+        console.log(
+          `[Watcher] BUY blocked by market type policy (${marketType}), skipping intent`,
+        );
         await this.recordWatcherSkip({
           observed,
           address,
@@ -757,16 +802,20 @@ export class WatcherService {
       }
 
       // Expiry filter (skip buys too close to end)
-      const minExpiryMinutes = Number(await this.getSystemState("buy_min_expiry_minutes")) || 0;
+      const minExpiryMinutes =
+        Number(await this.getSystemState("buy_min_expiry_minutes")) || 0;
       if (minExpiryMinutes > 0) {
         const gm = await this.client.getGammaMarket(observed.marketId);
         const endDateStr = gm?.endDate;
         if (endDateStr) {
           const endMs = new Date(endDateStr).getTime();
           const minsToExpiry = (endMs - Date.now()) / (1000 * 60);
-          if (Number.isFinite(minsToExpiry) && minsToExpiry < minExpiryMinutes) {
+          if (
+            Number.isFinite(minsToExpiry) &&
+            minsToExpiry < minExpiryMinutes
+          ) {
             console.log(
-              `[Watcher] BUY blocked: market expires in ${minsToExpiry.toFixed(1)}m (< ${minExpiryMinutes}m)`
+              `[Watcher] BUY blocked: market expires in ${minsToExpiry.toFixed(1)}m (< ${minExpiryMinutes}m)`,
             );
             await this.recordWatcherSkip({
               observed,
@@ -785,13 +834,20 @@ export class WatcherService {
         }
       }
 
-      const buySizingMode = String(await this.getSystemState("buy_sizing_mode") || "TARGET_SPEND");
+      const buySizingMode = String(
+        (await this.getSystemState("buy_sizing_mode")) || "TARGET_SPEND",
+      );
 
       if (buySizingMode === "MIRROR_WHALE_USD_PERCENT") {
-        const globalPct = Number(await this.getSystemState("mirror_whale_usd_percent")) || 10;
-        const addrOverrideRaw = (address as any).mirrorWhaleUsdPercentOverride as string | null | undefined;
-        const addrOverride = addrOverrideRaw == null ? null : Number(addrOverrideRaw);
-        const pct = Number.isFinite(addrOverride) ? (addrOverride as number) : globalPct;
+        const globalPct =
+          Number(await this.getSystemState("mirror_whale_usd_percent")) || 10;
+        const addrOverrideRaw = (address as any)
+          .mirrorWhaleUsdPercentOverride as string | null | undefined;
+        const addrOverride =
+          addrOverrideRaw == null ? null : Number(addrOverrideRaw);
+        const pct = Number.isFinite(addrOverride)
+          ? (addrOverride as number)
+          : globalPct;
         const p = Math.max(0, pct);
         if (p <= 0) {
           await this.recordWatcherSkip({
@@ -809,41 +865,57 @@ export class WatcherService {
           });
           return;
         }
-        const whaleUsd = toDecimal(observed.price).times(toDecimal(observed.size));
+        const whaleUsd = toDecimal(observed.price).times(
+          toDecimal(observed.size),
+        );
         const targetUsd = whaleUsd.times(toDecimal(p)).div(100);
         // Compute shares at the observed price (best-effort USD matching)
         const desiredShares = targetUsd.div(toDecimal(observed.price));
         // Avoid zero-share orders
-        scaledSize = Decimal.max(desiredShares, toDecimal("0.00000001")).toFixed(8);
+        scaledSize = Decimal.max(
+          desiredShares,
+          toDecimal("0.00000001"),
+        ).toFixed(8);
         console.log(
-          `[Watcher] BUY mirror USD%: whaleUsd=$${whaleUsd.toFixed(4)} pct=${p}% (source=${addrOverride != null ? "wallet" : "global"}) targetUsd=$${targetUsd.toFixed(4)} -> size=${scaledSize}`
+          `[Watcher] BUY mirror USD%: whaleUsd=$${whaleUsd.toFixed(4)} pct=${p}% (source=${addrOverride != null ? "wallet" : "global"}) targetUsd=$${targetUsd.toFixed(4)} -> size=${scaledSize}`,
         );
       } else if (buySizingMode === "MIRROR_WHALE_SIZE") {
         // Mirror the whale's observed size, optionally scaled by address.percentScale.
         // WARNING: this can be very large if the whale spends a lot. Risk caps still apply downstream.
         const scale = parseFloat(address.percentScale || "100");
         scaledSize = calculatePercentScaledSize(observed.size, scale);
-        console.log(`[Watcher] BUY mirror size: whale=${observed.size} scaled=${scaledSize} (scale=${scale}%)`);
+        console.log(
+          `[Watcher] BUY mirror size: whale=${observed.size} scaled=${scaledSize} (scale=${scale}%)`,
+        );
       } else {
         // Default: Buy as close to $X as possible (size is fractional-capable on Polymarket CLOB).
         // We compute shares as (target USD / price) and round down to avoid overspending.
-        const TARGET_SPEND = Number(await this.getSystemState("buy_target_spend_usd")) || 2.0;
+        const TARGET_SPEND =
+          Number(await this.getSystemState("buy_target_spend_usd")) || 2.0;
         const tokenPrice = toDecimal(observed.price);
         if (tokenPrice.lte(0)) {
           await this.recordWatcherSkip({
             observed,
             address,
             reason: "API_ERROR",
-            details: { source: "watcher", rule: "targetSpend", error: "invalid_price", price: observed.price },
+            details: {
+              source: "watcher",
+              rule: "targetSpend",
+              error: "invalid_price",
+              price: observed.price,
+            },
           });
           return;
         }
 
         const desiredShares = toDecimal(String(TARGET_SPEND)).div(tokenPrice);
-        scaledSize = Decimal.max(desiredShares, toDecimal("0.00000001")).toFixed(8);
+        scaledSize = Decimal.max(
+          desiredShares,
+          toDecimal("0.00000001"),
+        ).toFixed(8);
         const estimatedCost = tokenPrice.times(toDecimal(scaledSize));
         console.log(
-          `[Watcher] BUY target $${TARGET_SPEND}: size=${scaledSize} @ $${tokenPrice.toFixed(4)} ≈ $${estimatedCost.toFixed(4)}`
+          `[Watcher] BUY target $${TARGET_SPEND}: size=${scaledSize} @ $${tokenPrice.toFixed(4)} ≈ $${estimatedCost.toFixed(4)}`,
         );
       }
     } else {
@@ -856,24 +928,34 @@ export class WatcherService {
             eq(positions.watchedAddressId, address.id),
             eq(positions.marketId, observed.marketId),
             eq(positions.outcomeId, observed.outcomeId),
-            eq(positions.isOpen, true)
-          )
+            eq(positions.isOpen, true),
+          ),
         )
         .limit(1);
 
-      if (ourPosition.length > 0 && toDecimal(ourPosition[0].size).greaterThan(0)) {
+      if (
+        ourPosition.length > 0 &&
+        toDecimal(ourPosition[0].size).greaterThan(0)
+      ) {
         const ourSize = toDecimal(ourPosition[0].size);
         const theirSellSize = toDecimal(observed.size);
         const avgEntry = toDecimal(ourPosition[0].averageEntryPrice);
         const sellPrice = toDecimal(observed.price);
-        const sellSizingMode = String(await this.getSystemState("sell_sizing_mode") || "PROPORTIONAL");
+        const sellSizingMode = String(
+          (await this.getSystemState("sell_sizing_mode")) || "PROPORTIONAL",
+        );
 
         // Mirror mode: attempt to sell the same size as the whale (optionally scaled), capped to our position.
         if (sellSizingMode === "MIRROR_WHALE_USD_PERCENT") {
-          const globalPct = Number(await this.getSystemState("mirror_whale_usd_percent")) || 10;
-          const addrOverrideRaw = (address as any).mirrorWhaleUsdPercentOverride as string | null | undefined;
-          const addrOverride = addrOverrideRaw == null ? null : Number(addrOverrideRaw);
-          const pct = Number.isFinite(addrOverride) ? (addrOverride as number) : globalPct;
+          const globalPct =
+            Number(await this.getSystemState("mirror_whale_usd_percent")) || 10;
+          const addrOverrideRaw = (address as any)
+            .mirrorWhaleUsdPercentOverride as string | null | undefined;
+          const addrOverride =
+            addrOverrideRaw == null ? null : Number(addrOverrideRaw);
+          const pct = Number.isFinite(addrOverride)
+            ? (addrOverride as number)
+            : globalPct;
           const p = Math.max(0, pct);
           if (p <= 0) {
             await this.recordWatcherSkip({
@@ -897,114 +979,163 @@ export class WatcherService {
           let sellAmount = Decimal.min(desired, ourSize);
 
           // Min sell shares clamp (avoid tiny dust sells)
-          const minSellShares = Number(await this.getSystemState("min_sell_shares")) || 0;
+          const minSellShares =
+            Number(await this.getSystemState("min_sell_shares")) || 0;
           if (minSellShares > 0 && sellAmount.lessThan(minSellShares)) {
             sellAmount = Decimal.min(ourSize, toDecimal(minSellShares));
           }
 
           scaledSize = sellAmount.toFixed(8);
           console.log(
-            `[Watcher] SELL mirror USD%: whaleUsd=$${whaleUsd.toFixed(4)} pct=${p}% (source=${addrOverride != null ? "wallet" : "global"}) targetUsd=$${targetUsd.toFixed(4)} -> selling=${scaledSize} (cap=${ourSize.toFixed(8)})`
+            `[Watcher] SELL mirror USD%: whaleUsd=$${whaleUsd.toFixed(4)} pct=${p}% (source=${addrOverride != null ? "wallet" : "global"}) targetUsd=$${targetUsd.toFixed(4)} -> selling=${scaledSize} (cap=${ourSize.toFixed(8)})`,
           );
         } else if (sellSizingMode === "MIRROR_WHALE_SIZE") {
           const scale = parseFloat(address.percentScale || "100");
-          const desired = toDecimal(calculatePercentScaledSize(observed.size, scale));
+          const desired = toDecimal(
+            calculatePercentScaledSize(observed.size, scale),
+          );
           const sellAmount = Decimal.min(desired, ourSize);
           scaledSize = sellAmount.toFixed(8);
-          console.log(`[Watcher] SELL mirror size: whale=${observed.size} scaled=${desired.toFixed(8)} -> selling=${scaledSize} (cap=${ourSize.toFixed(8)})`);
-        } else {
-        
-        // Try to get their current position to calculate sell percentage
-        // Their position AFTER sell = current position
-        // Their position BEFORE sell = current position + sell size
-        try {
-          const theirPositions = await this.client.getUserPositions(address.proxyWallet || address.address);
-          const theirPosition = theirPositions.find(
-            (p: any) => p.conditionId === observed.marketId && String(p.asset) === observed.outcomeId
+          console.log(
+            `[Watcher] SELL mirror size: whale=${observed.size} scaled=${desired.toFixed(8)} -> selling=${scaledSize} (cap=${ourSize.toFixed(8)})`,
           );
-          
-          if (theirPosition && parseFloat(theirPosition.size) > 0) {
-            // They still have a position - calculate what % they sold
-            const theirRemainingSize = toDecimal(theirPosition.size);
-            const theirOriginalSize = theirRemainingSize.plus(theirSellSize);
-            const sellPercent = theirSellSize.dividedBy(theirOriginalSize);
-            let effectiveSellPercent = sellPercent;
+        } else {
+          // Try to get their current position to calculate sell percentage
+          // Their position AFTER sell = current position
+          // Their position BEFORE sell = current position + sell size
+          try {
+            const theirPositions = await this.client.getUserPositions(
+              address.proxyWallet || address.address,
+            );
+            const theirPosition = theirPositions.find(
+              (p: any) =>
+                p.conditionId === observed.marketId &&
+                String(p.asset) === observed.outcomeId,
+            );
 
-            // Optional profit-taking: if we're significantly in profit at the sell price,
-            // ensure we sell at least X% even if the whale only trims a little.
-            const takeProfitEnabled = (await this.getSystemState("take_profit_enabled")) === true;
-            const tpThresh = Number(await this.getSystemState("take_profit_threshold_pct")) || 20;
-            const tpMinPct = Number(await this.getSystemState("take_profit_min_sell_percent")) || 50;
-            if (takeProfitEnabled && avgEntry.greaterThan(0)) {
-              const pnlPct = sellPrice.minus(avgEntry).div(avgEntry).times(100);
-              if (pnlPct.greaterThanOrEqualTo(tpThresh)) {
-                const minPctDecimal = toDecimal(tpMinPct).div(100);
-                if (minPctDecimal.greaterThan(effectiveSellPercent)) {
-                  effectiveSellPercent = minPctDecimal;
+            if (theirPosition && parseFloat(theirPosition.size) > 0) {
+              // They still have a position - calculate what % they sold
+              const theirRemainingSize = toDecimal(theirPosition.size);
+              const theirOriginalSize = theirRemainingSize.plus(theirSellSize);
+              const sellPercent = theirSellSize.dividedBy(theirOriginalSize);
+              let effectiveSellPercent = sellPercent;
+
+              // Optional profit-taking: if we're significantly in profit at the sell price,
+              // ensure we sell at least X% even if the whale only trims a little.
+              const takeProfitEnabled =
+                (await this.getSystemState("take_profit_enabled")) === true;
+              const tpThresh =
+                Number(
+                  await this.getSystemState("take_profit_threshold_pct"),
+                ) || 20;
+              const tpMinPct =
+                Number(
+                  await this.getSystemState("take_profit_min_sell_percent"),
+                ) || 50;
+              if (takeProfitEnabled && avgEntry.greaterThan(0)) {
+                const pnlPct = sellPrice
+                  .minus(avgEntry)
+                  .div(avgEntry)
+                  .times(100);
+                if (pnlPct.greaterThanOrEqualTo(tpThresh)) {
+                  const minPctDecimal = toDecimal(tpMinPct).div(100);
+                  if (minPctDecimal.greaterThan(effectiveSellPercent)) {
+                    effectiveSellPercent = minPctDecimal;
+                  }
                 }
               }
-            }
 
-            // Sell the (possibly adjusted) percentage of our position
-            let ourSellSize = ourSize.times(effectiveSellPercent);
+              // Sell the (possibly adjusted) percentage of our position
+              let ourSellSize = ourSize.times(effectiveSellPercent);
 
-            // Min sell shares clamp (avoid tiny dust sells)
-            const minSellShares = Number(await this.getSystemState("min_sell_shares")) || 0;
-            if (minSellShares > 0 && ourSellSize.lessThan(minSellShares)) {
-              ourSellSize = Decimal.min(ourSize, toDecimal(minSellShares));
-            }
+              // Min sell shares clamp (avoid tiny dust sells)
+              const minSellShares =
+                Number(await this.getSystemState("min_sell_shares")) || 0;
+              if (minSellShares > 0 && ourSellSize.lessThan(minSellShares)) {
+                ourSellSize = Decimal.min(ourSize, toDecimal(minSellShares));
+              }
 
-            scaledSize = ourSellSize.toFixed(8);
-            
-            console.log(`[Watcher] ${observed.side}: Whale sold ${sellPercent.times(100).toFixed(1)}% of position (${observed.size} of ${theirOriginalSize.toFixed(2)})`);
-            if (!effectiveSellPercent.equals(sellPercent)) {
-              console.log(`[Watcher] ${observed.side}: Profit-taking adjusted sell to ${effectiveSellPercent.times(100).toFixed(1)}%`);
+              scaledSize = ourSellSize.toFixed(8);
+
+              console.log(
+                `[Watcher] ${observed.side}: Whale sold ${sellPercent.times(100).toFixed(1)}% of position (${observed.size} of ${theirOriginalSize.toFixed(2)})`,
+              );
+              if (!effectiveSellPercent.equals(sellPercent)) {
+                console.log(
+                  `[Watcher] ${observed.side}: Profit-taking adjusted sell to ${effectiveSellPercent.times(100).toFixed(1)}%`,
+                );
+              }
+              console.log(
+                `[Watcher] ${observed.side}: We're selling ${scaledSize} of our ${ourSize.toFixed(2)} shares`,
+              );
+            } else {
+              // They sold their entire position - we sell ours too
+              scaledSize = ourPosition[0].size;
+              console.log(
+                `[Watcher] ${observed.side}: Whale exited completely - selling ALL our ${scaledSize} shares`,
+              );
             }
-            console.log(`[Watcher] ${observed.side}: We're selling ${scaledSize} of our ${ourSize.toFixed(2)} shares`);
-          } else {
-            // They sold their entire position - we sell ours too
-            scaledSize = ourPosition[0].size;
-            console.log(`[Watcher] ${observed.side}: Whale exited completely - selling ALL our ${scaledSize} shares`);
+          } catch (error) {
+            // Can't get their position - fall back to selling same token amount (capped at our position)
+            const sellAmount = Decimal.min(theirSellSize, ourSize);
+            scaledSize = sellAmount.toFixed(8);
+            console.log(
+              `[Watcher] ${observed.side}: Could not fetch whale position, selling ${scaledSize} shares (matching their trade, capped at our position)`,
+            );
           }
-        } catch (error) {
-          // Can't get their position - fall back to selling same token amount (capped at our position)
-          const sellAmount = Decimal.min(theirSellSize, ourSize);
-          scaledSize = sellAmount.toFixed(8);
-          console.log(`[Watcher] ${observed.side}: Could not fetch whale position, selling ${scaledSize} shares (matching their trade, capped at our position)`);
-        }
         }
       } else {
         // We don't have a position in this market - skip
-        console.log(`[Watcher] ${observed.side}: No position to sell in market ${observed.marketId}, skipping`);
+        console.log(
+          `[Watcher] ${observed.side}: No position to sell in market ${observed.marketId}, skipping`,
+        );
         await this.recordWatcherSkip({
           observed,
           address,
           reason: "NO_POSITION_TO_SELL",
-          details: { source: "watcher", marketId: observed.marketId, outcomeId: observed.outcomeId, side: observed.side },
+          details: {
+            source: "watcher",
+            marketId: observed.marketId,
+            outcomeId: observed.outcomeId,
+            side: observed.side,
+          },
         });
         return;
       }
     }
 
-    // Enforce minimum trade value for BUY trades ($1.10 minimum to cover slippage)
-    // If scaled size would result in a trade below the minimum, increase size to meet the minimum
+    // Skip BUY trades below $1 minimum - not worth the fees/slippage
     if (observed.side === "BUY") {
-      const MIN_TRADE_VALUE_USD = Number(await this.getSystemState("min_trade_value_usd")) || 1.10;
+      const MIN_TRADE_VALUE_USD =
+        Number(await this.getSystemState("min_trade_value_usd")) || 1.0;
       const tradePrice = toDecimal(observed.price);
       const tradeSize = toDecimal(scaledSize);
       const estimatedTradeValue = tradePrice.times(tradeSize);
-      
-      if (estimatedTradeValue.lessThan(MIN_TRADE_VALUE_USD) && tradePrice.greaterThan(0)) {
-        // Calculate minimum shares needed to meet the $1 minimum
-        const minSharesNeeded = toDecimal(MIN_TRADE_VALUE_USD).div(tradePrice);
-        const originalSize = scaledSize;
-        scaledSize = minSharesNeeded.toFixed(8);
-        const newTradeValue = tradePrice.times(toDecimal(scaledSize));
-        
+
+      if (
+        estimatedTradeValue.lessThan(MIN_TRADE_VALUE_USD) &&
+        tradePrice.greaterThan(0)
+      ) {
         console.log(
-          `[Watcher] BUY trade value $${estimatedTradeValue.toFixed(4)} below minimum $${MIN_TRADE_VALUE_USD}, ` +
-          `increasing size from ${originalSize} to ${scaledSize} shares ($${newTradeValue.toFixed(4)})`
+          `[Watcher] Skipping BUY: trade value $${estimatedTradeValue.toFixed(2)} below minimum $${MIN_TRADE_VALUE_USD}`,
         );
+        
+        // Record as skipped trade
+        await db.insert(skippedTrades).values({
+          observedTradeId: observed.id,
+          watchedAddressId: address.id,
+          reason: "BELOW_MIN_TRADE_VALUE",
+          details: {
+            estimatedValue: estimatedTradeValue.toFixed(2),
+            minimumValue: MIN_TRADE_VALUE_USD,
+            scaledSize,
+            price: observed.price,
+          },
+          sourcePrice: observed.price,
+        });
+        
+        getTradeActivityTracker().trackSkipped();
+        return;
       }
     }
 
@@ -1019,7 +1150,9 @@ export class WatcherService {
       .limit(1);
 
     if (existingIntent.length > 0) {
-      console.log(`[Watcher] Execution intent already exists for trade ${observed.id}`);
+      console.log(
+        `[Watcher] Execution intent already exists for trade ${observed.id}`,
+      );
       return;
     }
 
@@ -1042,12 +1175,13 @@ export class WatcherService {
       .returning();
 
     console.log(
-      `[Watcher] Created execution intent: ${intent!.id} (${observed.side} ${scaledSize})`
+      `[Watcher] Created execution intent: ${intent!.id} (${observed.side} ${scaledSize})`,
     );
 
     // Queue for execution with priority
     // SELL/REDEEM get priority 1 (highest), BUY gets priority 10
-    const isSellOrRedeem = observed.side === "SELL" || observed.side === "REDEEM";
+    const isSellOrRedeem =
+      observed.side === "SELL" || observed.side === "REDEEM";
     const priority = isSellOrRedeem ? 1 : 10;
 
     await this.executionQueue.add(
@@ -1074,7 +1208,7 @@ export class WatcherService {
         backoff: isSellOrRedeem
           ? { type: "fixed", delay: 2000 } // SELL/REDEEM: retry every 2 seconds
           : { type: "exponential", delay: 3000 }, // BUY: exponential backoff starting at 3s
-      }
+      },
     );
 
     // Mark as queued only after successfully enqueueing the BullMQ job
@@ -1111,4 +1245,3 @@ export function getWatcherService(): WatcherService {
   }
   return watcherInstance;
 }
-

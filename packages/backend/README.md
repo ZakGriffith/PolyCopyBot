@@ -45,6 +45,7 @@ A production-ready, safety-first copy trading bot for Polymarket prediction mark
 ### Components
 
 #### 1. Watcher Service (READ-ONLY)
+
 - Monitors Polymarket for trades by watched addresses
 - Polls every 2-3 seconds (configurable)
 - Normalizes trades into canonical format
@@ -53,6 +54,7 @@ A production-ready, safety-first copy trading bot for Polymarket prediction mark
 - **NEVER places trades**
 
 #### 2. Execution Engine
+
 - Receives trade signals from queue
 - Validates all safety rules before execution
 - Applies percent scaling
@@ -62,13 +64,16 @@ A production-ready, safety-first copy trading bot for Polymarket prediction mark
 - Updates positions and P/L
 
 #### 3. Centralized API Client
+
 - All Polymarket calls go through single client
 - Separate rate limiters for READ and TRADE
 - Token bucket algorithm with backoff
 - Caching for prices and market metadata
 
 #### 4. Persistence Layer (PostgreSQL)
+
 Tables:
+
 - `watched_addresses` - Addresses being followed
 - `observed_trades` - All trades seen from followed addresses
 - `execution_intents` - Planned executions
@@ -118,16 +123,16 @@ Tables:
 
 ### Trade Skipping Reasons
 
-| Reason | Description |
-|--------|-------------|
+| Reason                    | Description                  |
+| ------------------------- | ---------------------------- |
 | `PRICE_MOVED_UNFAVORABLY` | BUY price exceeded threshold |
-| `KILL_SWITCH_ACTIVE` | Global halt is active |
-| `ADDRESS_DISABLED` | Address was removed |
-| `EXECUTION_DISABLED` | Per-address execution paused |
-| `RATE_LIMIT_EXCEEDED` | Too many trades |
-| `MAX_EXPOSURE_REACHED` | Market exposure limit hit |
-| `MAX_POSITIONS_REACHED` | Position count limit hit |
-| `DUPLICATE_TRADE` | Already executed this trade |
+| `KILL_SWITCH_ACTIVE`      | Global halt is active        |
+| `ADDRESS_DISABLED`        | Address was removed          |
+| `EXECUTION_DISABLED`      | Per-address execution paused |
+| `RATE_LIMIT_EXCEEDED`     | Too many trades              |
+| `MAX_EXPOSURE_REACHED`    | Market exposure limit hit    |
+| `MAX_POSITIONS_REACHED`   | Position count limit hit     |
+| `DUPLICATE_TRADE`         | Already executed this trade  |
 
 ## 🚀 Quick Start
 
@@ -184,17 +189,17 @@ Open http://localhost:3000/copybot
 
 ### Environment Variables
 
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `DATABASE_URL` | PostgreSQL connection string | Required |
-| `REDIS_URL` | Redis connection string | `redis://localhost:6379` |
-| `DRY_RUN` | Simulate trades without execution | `true` |
-| `MAX_TRADES_PER_MINUTE` | Rate limit for trade execution | `10` |
-| `MAX_EXPOSURE_PER_MARKET` | Max USD per market | `1000` |
-| `MAX_OPEN_POSITIONS` | Max concurrent positions | `50` |
-| `DEFAULT_PERCENT_SCALE` | Default trade sizing (1-100%) | `100` |
-| `DEFAULT_PRICE_DEVIATION_THRESHOLD` | BUY price threshold (%) | `2` |
-| `POLL_INTERVAL_MS` | Trade polling interval | `3000` |
+| Variable                            | Description                       | Default                  |
+| ----------------------------------- | --------------------------------- | ------------------------ |
+| `DATABASE_URL`                      | PostgreSQL connection string      | Required                 |
+| `REDIS_URL`                         | Redis connection string           | `redis://localhost:6379` |
+| `DRY_RUN`                           | Simulate trades without execution | `true`                   |
+| `MAX_TRADES_PER_MINUTE`             | Rate limit for trade execution    | `10`                     |
+| `MAX_EXPOSURE_PER_MARKET`           | Max USD per market                | `1000`                   |
+| `MAX_OPEN_POSITIONS`                | Max concurrent positions          | `50`                     |
+| `DEFAULT_PERCENT_SCALE`             | Default trade sizing (1-100%)     | `100`                    |
+| `DEFAULT_PRICE_DEVIATION_THRESHOLD` | BUY price threshold (%)           | `2`                      |
+| `POLL_INTERVAL_MS`                  | Trade polling interval            | `3000`                   |
 
 ### Polymarket API Credentials
 
@@ -214,43 +219,43 @@ EXECUTION_WALLET_PRIVATE_KEY=your_private_key
 
 ### System
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/system/status` | System status and stats |
-| GET | `/api/system/settings` | Current settings |
-| PATCH | `/api/system/settings` | Update settings |
-| POST | `/api/system/kill-switch/activate` | Activate kill switch |
-| POST | `/api/system/kill-switch/deactivate` | Deactivate kill switch |
-| GET | `/api/system/health` | Health check |
+| Method | Endpoint                             | Description             |
+| ------ | ------------------------------------ | ----------------------- |
+| GET    | `/api/system/status`                 | System status and stats |
+| GET    | `/api/system/settings`               | Current settings        |
+| PATCH  | `/api/system/settings`               | Update settings         |
+| POST   | `/api/system/kill-switch/activate`   | Activate kill switch    |
+| POST   | `/api/system/kill-switch/deactivate` | Deactivate kill switch  |
+| GET    | `/api/system/health`                 | Health check            |
 
 ### Addresses
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/addresses` | List watched addresses |
-| POST | `/api/addresses` | Add new address |
-| PATCH | `/api/addresses/:id` | Update address settings |
-| DELETE | `/api/addresses/:id` | Remove address (soft delete) |
-| GET | `/api/addresses/:id/observed-trades` | Trades observed for address |
-| GET | `/api/addresses/:id/executed-trades` | Trades executed for address |
-| GET | `/api/addresses/:id/positions` | Positions for address |
+| Method | Endpoint                             | Description                  |
+| ------ | ------------------------------------ | ---------------------------- |
+| GET    | `/api/addresses`                     | List watched addresses       |
+| POST   | `/api/addresses`                     | Add new address              |
+| PATCH  | `/api/addresses/:id`                 | Update address settings      |
+| DELETE | `/api/addresses/:id`                 | Remove address (soft delete) |
+| GET    | `/api/addresses/:id/observed-trades` | Trades observed for address  |
+| GET    | `/api/addresses/:id/executed-trades` | Trades executed for address  |
+| GET    | `/api/addresses/:id/positions`       | Positions for address        |
 
 ### Trades
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/trades/observed` | All observed trades |
-| GET | `/api/trades/executed` | All executed trades |
-| GET | `/api/trades/skipped` | All skipped trades |
-| GET | `/api/trades/stats` | Trade statistics |
+| Method | Endpoint               | Description         |
+| ------ | ---------------------- | ------------------- |
+| GET    | `/api/trades/observed` | All observed trades |
+| GET    | `/api/trades/executed` | All executed trades |
+| GET    | `/api/trades/skipped`  | All skipped trades  |
+| GET    | `/api/trades/stats`    | Trade statistics    |
 
 ### Positions
 
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/api/positions` | List positions |
-| GET | `/api/positions/summary` | Position summary |
-| POST | `/api/positions/refresh-prices` | Refresh position prices |
+| Method | Endpoint                        | Description             |
+| ------ | ------------------------------- | ----------------------- |
+| GET    | `/api/positions`                | List positions          |
+| GET    | `/api/positions/summary`        | Position summary        |
+| POST   | `/api/positions/refresh-prices` | Refresh position prices |
 
 ## 🚢 Deployment
 
@@ -273,6 +278,7 @@ vercel --prod
 ```
 
 Set environment variable:
+
 - `NEXT_PUBLIC_COPYBOT_API_URL` = your backend URL
 
 ### Database (Railway/Fly.io)
@@ -314,6 +320,7 @@ Use managed PostgreSQL from Railway, Fly.io, or Supabase.
 ### Logs
 
 The backend logs all important events:
+
 ```
 [Watcher] Found 3 new trades for Top Trader
 [Watcher] Created execution intent: abc-123 (BUY 0.5)
@@ -352,4 +359,3 @@ This software is provided as-is for educational and experimental purposes. Tradi
 - Start with small amounts
 - Understand the risks involved
 - Never risk more than you can afford to lose
-

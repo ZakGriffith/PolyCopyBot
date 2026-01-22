@@ -1,9 +1,9 @@
 /**
  * Health Monitor Script
- * 
+ *
  * Periodically checks if the backend is running and sends
  * Telegram alerts if it goes down.
- * 
+ *
  * Usage:
  *   1. Create a Telegram bot via @BotFather and get the token
  *   2. Get your chat ID by messaging @userinfobot
@@ -58,7 +58,10 @@ async function sendTelegramAlert(message: string): Promise<boolean> {
     });
 
     if (!response.ok) {
-      console.error("[Monitor] Failed to send Telegram alert:", await response.text());
+      console.error(
+        "[Monitor] Failed to send Telegram alert:",
+        await response.text(),
+      );
       return false;
     }
 
@@ -104,26 +107,30 @@ async function runHealthCheck(): Promise<void> {
 
     if (!wasUp) {
       // Just came back up
-      console.log(`[Monitor] ✅ Backend is BACK UP at ${status.lastUp.toLocaleTimeString()}`);
-      
-      const downtime = status.lastDown 
+      console.log(
+        `[Monitor] ✅ Backend is BACK UP at ${status.lastUp.toLocaleTimeString()}`,
+      );
+
+      const downtime = status.lastDown
         ? Math.round((Date.now() - status.lastDown.getTime()) / 1000)
         : "unknown";
-      
+
       await sendTelegramAlert(
         `✅ <b>Polybot Backend RECOVERED</b>\n\n` +
-        `Service is back online.\n` +
-        `Downtime: ${downtime} seconds`
+          `Service is back online.\n` +
+          `Downtime: ${downtime} seconds`,
       );
     } else {
-      console.log(`[Monitor] ✅ Backend OK - ${new Date().toLocaleTimeString()}`);
+      console.log(
+        `[Monitor] ✅ Backend OK - ${new Date().toLocaleTimeString()}`,
+      );
     }
   } else {
     status.lastDown = new Date();
     status.consecutiveFailures++;
 
     console.log(
-      `[Monitor] ❌ Backend DOWN - Failures: ${status.consecutiveFailures} - ${new Date().toLocaleTimeString()}`
+      `[Monitor] ❌ Backend DOWN - Failures: ${status.consecutiveFailures} - ${new Date().toLocaleTimeString()}`,
     );
 
     // Send alert if this is a new outage (was up before) or cooldown has passed
@@ -136,10 +143,10 @@ async function runHealthCheck(): Promise<void> {
       // Wait for 2 consecutive failures to avoid false alarms
       const sent = await sendTelegramAlert(
         `🚨 <b>Polybot Backend DOWN</b>\n\n` +
-        `The backend is not responding!\n` +
-        `Consecutive failures: ${status.consecutiveFailures}\n` +
-        `Last successful: ${status.lastUp?.toLocaleTimeString() || "Never"}\n\n` +
-        `Check the server immediately.`
+          `The backend is not responding!\n` +
+          `Consecutive failures: ${status.consecutiveFailures}\n` +
+          `Last successful: ${status.lastUp?.toLocaleTimeString() || "Never"}\n\n` +
+          `Check the server immediately.`,
       );
 
       if (sent) {
@@ -174,8 +181,8 @@ async function main(): Promise<void> {
   if (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID) {
     await sendTelegramAlert(
       `🟢 <b>Polybot Monitor Started</b>\n\n` +
-      `Health monitoring is now active.\n` +
-      `Checking every ${CHECK_INTERVAL_MS / 1000} seconds.`
+        `Health monitoring is now active.\n` +
+        `Checking every ${CHECK_INTERVAL_MS / 1000} seconds.`,
     );
   }
 

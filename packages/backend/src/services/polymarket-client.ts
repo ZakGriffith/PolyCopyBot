@@ -38,7 +38,7 @@ export class PolymarketClient {
   // Cache failed lookups to avoid repeated API calls (5 min TTL)
   private failedLookups: Map<string, number> = new Map();
   private static FAILED_LOOKUP_TTL = 5 * 60 * 1000; // 5 minutes
-  
+
   // Official Polymarket CLOB client for trading
   private clobClient: ClobClient | null = null;
 
@@ -63,7 +63,8 @@ export class PolymarketClient {
     latencyMs: number;
     headers: Headers;
   }) {
-    const bucket = params.kind === "read" ? this.telemetry.read : this.telemetry.trade;
+    const bucket =
+      params.kind === "read" ? this.telemetry.read : this.telemetry.trade;
     bucket.count++;
     bucket.lastStatus = params.status;
     bucket.lastLatencyMs = params.latencyMs;
@@ -124,14 +125,16 @@ export class PolymarketClient {
           if (typeof v === "function") return "[Function]";
           return v;
         },
-        2
+        2,
       );
-      return str.length > maxLen ? `${str.slice(0, maxLen)}\n...[truncated]` : str;
+      return str.length > maxLen
+        ? `${str.slice(0, maxLen)}\n...[truncated]`
+        : str;
     } catch {
       return String(value);
     }
   }
-  
+
   /**
    * Get or create the official ClobClient for trading
    */
@@ -139,16 +142,20 @@ export class PolymarketClient {
     if (this.clobClient) {
       return this.clobClient;
     }
-    
+
     if (!config.wallet.privateKey) {
       throw new Error("EXECUTION_WALLET_PRIVATE_KEY not configured");
     }
-    if (!config.polymarket.apiKey || !config.polymarket.apiSecret || !config.polymarket.apiPassphrase) {
+    if (
+      !config.polymarket.apiKey ||
+      !config.polymarket.apiSecret ||
+      !config.polymarket.apiPassphrase
+    ) {
       throw new Error("Polymarket API credentials not configured");
     }
-    
+
     const wallet = new Wallet(config.wallet.privateKey);
-    
+
     // For standard wallets (MetaMask, Rabby), use EOA signature.
     // If a proxy wallet is configured, pass it as funderAddress so the CLOB
     // uses the wallet that actually holds positions.
@@ -166,10 +173,14 @@ export class PolymarketClient {
       undefined, // geoBlockToken
       true, // useServerTime
     );
-    
-    console.log(`[PolymarketClient] ClobClient initialized for wallet ${wallet.address}`);
+
+    console.log(
+      `[PolymarketClient] ClobClient initialized for wallet ${wallet.address}`,
+    );
     if (config.wallet.proxyAddress) {
-      console.log(`[PolymarketClient] Using proxy wallet as funderAddress: ${config.wallet.proxyAddress}`);
+      console.log(
+        `[PolymarketClient] Using proxy wallet as funderAddress: ${config.wallet.proxyAddress}`,
+      );
     } else {
       console.log(`[PolymarketClient] Using pure EOA mode - no funderAddress`);
     }
@@ -201,7 +212,10 @@ export class PolymarketClient {
       } else {
         // Avoid repeated failed lookups
         const failedAt = this.failedLookups.get(usernameLower);
-        if (failedAt && Date.now() - failedAt < PolymarketClient.FAILED_LOOKUP_TTL) {
+        if (
+          failedAt &&
+          Date.now() - failedAt < PolymarketClient.FAILED_LOOKUP_TTL
+        ) {
           return [];
         }
 
@@ -222,7 +236,10 @@ export class PolymarketClient {
     try {
       const url = `https://data-api.polymarket.com/positions?user=${proxyWallet}`;
       const t0 = Date.now();
-      const response = await fetch(url, { method: "GET", headers: { Accept: "application/json" } });
+      const response = await fetch(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
       this.recordTelemetry({
         kind: "read",
         url,
@@ -232,7 +249,9 @@ export class PolymarketClient {
       });
 
       if (!response.ok) {
-        console.log(`[PolymarketClient] Positions API returned ${response.status}`);
+        console.log(
+          `[PolymarketClient] Positions API returned ${response.status}`,
+        );
         return [];
       }
 
@@ -240,13 +259,19 @@ export class PolymarketClient {
       const positions = data.value || data;
 
       if (!Array.isArray(positions)) {
-        console.log("[PolymarketClient] Unexpected positions response format:", typeof data);
+        console.log(
+          "[PolymarketClient] Unexpected positions response format:",
+          typeof data,
+        );
         return [];
       }
 
       return positions;
     } catch (error) {
-      console.error(`[PolymarketClient] Error fetching positions for ${addressOrUsername}:`, error);
+      console.error(
+        `[PolymarketClient] Error fetching positions for ${addressOrUsername}:`,
+        error,
+      );
       return [];
     }
   }
@@ -254,7 +279,7 @@ export class PolymarketClient {
   /**
    * Fetch recent trades for a wallet address OR username
    * Uses the Polymarket Data API activity endpoint for user-specific trades
-   * 
+   *
    * The "addressOrUsername" can be:
    * - A proxy wallet address (0x...) - uses /activity endpoint directly
    * - A Polymarket username - first discovers proxy wallet, then uses /activity
@@ -264,13 +289,13 @@ export class PolymarketClient {
     options: {
       limit?: number;
       cursor?: string;
-    } = {}
+    } = {},
   ): Promise<PolymarketTrade[]> {
     const limit = options.limit || 50;
     const isAddress = addressOrUsername.toLowerCase().startsWith("0x");
-    
+
     let proxyWallet: string;
-    
+
     if (isAddress) {
       // Already have proxy wallet
       proxyWallet = addressOrUsername.toLowerCase();
@@ -283,7 +308,10 @@ export class PolymarketClient {
       } else {
         // Check if we recently failed to find this username (avoid repeated API calls)
         const failedAt = this.failedLookups.get(usernameLower);
-        if (failedAt && Date.now() - failedAt < PolymarketClient.FAILED_LOOKUP_TTL) {
+        if (
+          failedAt &&
+          Date.now() - failedAt < PolymarketClient.FAILED_LOOKUP_TTL
+        ) {
           // Skip - we already tried recently and failed
           return [];
         }
@@ -294,11 +322,15 @@ export class PolymarketClient {
           proxyWallet = discovered;
           this.usernameToProxyWallet.set(usernameLower, discovered);
           this.failedLookups.delete(usernameLower); // Clear any failed status
-          console.log(`[PolymarketClient] Discovered proxy wallet for ${addressOrUsername}: ${discovered}`);
+          console.log(
+            `[PolymarketClient] Discovered proxy wallet for ${addressOrUsername}: ${discovered}`,
+          );
         } else {
           // Cache the failure to avoid repeated lookups
           this.failedLookups.set(usernameLower, Date.now());
-          console.log(`[PolymarketClient] Could not find proxy wallet for username "${addressOrUsername}". Will retry in 5 minutes.`);
+          console.log(
+            `[PolymarketClient] Could not find proxy wallet for username "${addressOrUsername}". Will retry in 5 minutes.`,
+          );
           return [];
         }
       }
@@ -306,7 +338,7 @@ export class PolymarketClient {
 
     // Now fetch trades using the /activity endpoint
     await this.rateLimiter.acquireRead();
-    
+
     try {
       const url = `https://data-api.polymarket.com/activity?user=${proxyWallet}&limit=${limit}`;
       const t0 = Date.now();
@@ -323,27 +355,38 @@ export class PolymarketClient {
       });
 
       if (!response.ok) {
-        console.log(`[PolymarketClient] Activity API returned ${response.status}`);
+        console.log(
+          `[PolymarketClient] Activity API returned ${response.status}`,
+        );
         return [];
       }
 
       const data = await response.json();
       const trades = data.value || data;
-      
+
       if (!Array.isArray(trades)) {
-        console.log("[PolymarketClient] Unexpected response format:", typeof data);
+        console.log(
+          "[PolymarketClient] Unexpected response format:",
+          typeof data,
+        );
         return [];
       }
 
       // Filter to only TRADE type activities
-      const tradeActivities = trades.filter((item: any) => item.type === "TRADE");
+      const tradeActivities = trades.filter(
+        (item: any) => item.type === "TRADE",
+      );
 
       if (tradeActivities.length > 0) {
-        console.log(`[PolymarketClient] Found ${tradeActivities.length} trades for ${addressOrUsername}`);
+        console.log(
+          `[PolymarketClient] Found ${tradeActivities.length} trades for ${addressOrUsername}`,
+        );
       }
 
       return tradeActivities.map((item: any) => ({
-        id: item.transactionHash || `${item.timestamp}-${Math.random().toString(36).substr(2, 9)}`,
+        id:
+          item.transactionHash ||
+          `${item.timestamp}-${Math.random().toString(36).substr(2, 9)}`,
         taker: item.proxyWallet || proxyWallet,
         maker: item.maker,
         market: item.conditionId || item.slug,
@@ -351,7 +394,9 @@ export class PolymarketClient {
         side: (item.side || "BUY").toUpperCase(),
         price: String(item.price || "0.5"),
         size: String(item.size || "0"),
-        timestamp: item.timestamp ? new Date(item.timestamp * 1000).toISOString() : new Date().toISOString(),
+        timestamp: item.timestamp
+          ? new Date(item.timestamp * 1000).toISOString()
+          : new Date().toISOString(),
         transaction_hash: item.transactionHash,
         // Extra fields for enrichment
         _title: item.title,
@@ -360,7 +405,10 @@ export class PolymarketClient {
         _username: item.name, // Store username for reference
       }));
     } catch (error) {
-      console.error(`[PolymarketClient] Error fetching trades for ${addressOrUsername}:`, error);
+      console.error(
+        `[PolymarketClient] Error fetching trades for ${addressOrUsername}:`,
+        error,
+      );
       return [];
     }
   }
@@ -370,7 +418,7 @@ export class PolymarketClient {
    */
   private async discoverProxyWallet(username: string): Promise<string | null> {
     await this.rateLimiter.acquireRead();
-    
+
     try {
       // Scan recent trades to find this username
       const url = `https://data-api.polymarket.com/trades?limit=200`;
@@ -393,15 +441,15 @@ export class PolymarketClient {
 
       const data = await response.json();
       const trades = data.value || data;
-      
+
       if (!Array.isArray(trades)) {
         return null;
       }
 
       // Find a trade with this username
       const usernameLower = username.toLowerCase();
-      const match = trades.find((item: any) => 
-        (item.name || "").toLowerCase() === usernameLower
+      const match = trades.find(
+        (item: any) => (item.name || "").toLowerCase() === usernameLower,
       );
 
       if (match && match.proxyWallet) {
@@ -410,7 +458,10 @@ export class PolymarketClient {
 
       return null;
     } catch (error) {
-      console.error(`[PolymarketClient] Error discovering proxy wallet for ${username}:`, error);
+      console.error(
+        `[PolymarketClient] Error discovering proxy wallet for ${username}:`,
+        error,
+      );
       return null;
     }
   }
@@ -420,7 +471,10 @@ export class PolymarketClient {
    * Useful when the mapping is known from the frontend or database
    */
   setProxyWalletMapping(username: string, proxyWallet: string): void {
-    this.usernameToProxyWallet.set(username.toLowerCase(), proxyWallet.toLowerCase());
+    this.usernameToProxyWallet.set(
+      username.toLowerCase(),
+      proxyWallet.toLowerCase(),
+    );
   }
 
   /**
@@ -460,7 +514,10 @@ export class PolymarketClient {
       const market = PolymarketMarketSchema.safeParse(data);
 
       if (!market.success) {
-        console.error("[PolymarketClient] Invalid market response:", market.error);
+        console.error(
+          "[PolymarketClient] Invalid market response:",
+          market.error,
+        );
         return null;
       }
 
@@ -472,7 +529,10 @@ export class PolymarketClient {
 
       return market.data;
     } catch (error) {
-      console.error(`[PolymarketClient] Error fetching market ${conditionId}:`, error);
+      console.error(
+        `[PolymarketClient] Error fetching market ${conditionId}:`,
+        error,
+      );
       throw error;
     }
   }
@@ -482,41 +542,55 @@ export class PolymarketClient {
    * @param marketId - The market condition ID
    * @param outcomeId - Optional: the token ID we hold (more reliable for querying)
    */
-  async getMarketResolution(marketId: string, outcomeId?: string): Promise<{
+  async getMarketResolution(
+    marketId: string,
+    outcomeId?: string,
+  ): Promise<{
     resolved: boolean;
     winningOutcome: string | null;
     conditionId?: string;
   }> {
     try {
       // Try gamma API - prefer querying by outcomeId (token ID) as it's more reliable
-      const gammaMarket = outcomeId 
+      const gammaMarket = outcomeId
         ? await this.getGammaMarketByTokenId(outcomeId)
         : await this.getGammaMarket(marketId);
-      
+
       if (gammaMarket) {
         // Check if market is resolved - look for closed=true AND (umaResolutionStatus="resolved" OR automaticallyResolved=true)
-        const isResolved = gammaMarket.closed === true && 
-          (gammaMarket.umaResolutionStatus === "resolved" || gammaMarket.automaticallyResolved === true);
-        
+        const isResolved =
+          gammaMarket.closed === true &&
+          (gammaMarket.umaResolutionStatus === "resolved" ||
+            gammaMarket.automaticallyResolved === true);
+
         // Find winning outcome from outcomePrices and clobTokenIds (both are JSON strings)
         let winningOutcome: string | null = null;
-        if (isResolved && gammaMarket.outcomePrices && gammaMarket.clobTokenIds) {
+        if (
+          isResolved &&
+          gammaMarket.outcomePrices &&
+          gammaMarket.clobTokenIds
+        ) {
           try {
             // Parse the JSON string arrays
             const prices = JSON.parse(gammaMarket.outcomePrices) as string[];
             const tokenIds = JSON.parse(gammaMarket.clobTokenIds) as string[];
-            
+
             // Find the index with price close to 1 (the winner)
             for (let i = 0; i < prices.length; i++) {
               const price = parseFloat(prices[i] || "0");
               if (price > 0.99) {
                 winningOutcome = tokenIds[i] || null;
-                console.log(`[PolymarketClient] Market ${gammaMarket.slug || marketId} resolved, winner token: ${winningOutcome?.substring(0, 20)}...`);
+                console.log(
+                  `[PolymarketClient] Market ${gammaMarket.slug || marketId} resolved, winner token: ${winningOutcome?.substring(0, 20)}...`,
+                );
                 break;
               }
             }
           } catch (parseErr) {
-            console.error("[PolymarketClient] Error parsing outcome data:", parseErr);
+            console.error(
+              "[PolymarketClient] Error parsing outcome data:",
+              parseErr,
+            );
           }
         }
 
@@ -529,7 +603,10 @@ export class PolymarketClient {
 
       return { resolved: false, winningOutcome: null };
     } catch (error) {
-      console.error(`[PolymarketClient] Error checking market resolution:`, error);
+      console.error(
+        `[PolymarketClient] Error checking market resolution:`,
+        error,
+      );
       return { resolved: false, winningOutcome: null };
     }
   }
@@ -565,7 +642,9 @@ export class PolymarketClient {
 
       if (!response.ok) {
         if (response.status === 404) return null;
-        throw new Error(`Failed to fetch gamma market by token: ${response.status}`);
+        throw new Error(
+          `Failed to fetch gamma market by token: ${response.status}`,
+        );
       }
 
       const data = await response.json();
@@ -589,7 +668,10 @@ export class PolymarketClient {
 
       return market;
     } catch (error) {
-      console.error(`[PolymarketClient] Error fetching gamma market by token ${tokenId}:`, error);
+      console.error(
+        `[PolymarketClient] Error fetching gamma market by token ${tokenId}:`,
+        error,
+      );
       return null;
     }
   }
@@ -638,10 +720,12 @@ export class PolymarketClient {
       }
 
       // Find the market that matches our conditionId exactly - DO NOT fallback to random market
-      const market = markets.data.find(m => m.conditionId === conditionId);
-      
+      const market = markets.data.find((m) => m.conditionId === conditionId);
+
       if (!market) {
-        console.warn(`[PolymarketClient] No exact match for conditionId ${conditionId}, trying fallback`);
+        console.warn(
+          `[PolymarketClient] No exact match for conditionId ${conditionId}, trying fallback`,
+        );
         return this.getGammaMarketFallback(conditionId);
       }
 
@@ -653,7 +737,10 @@ export class PolymarketClient {
 
       return market;
     } catch (error) {
-      console.error(`[PolymarketClient] Error fetching gamma market ${conditionId}:`, error);
+      console.error(
+        `[PolymarketClient] Error fetching gamma market ${conditionId}:`,
+        error,
+      );
       // Try fallback
       return this.getGammaMarketFallback(conditionId);
     }
@@ -662,9 +749,11 @@ export class PolymarketClient {
   /**
    * Fallback method using condition_id (snake_case)
    */
-  private async getGammaMarketFallback(conditionId: string): Promise<GammaMarket | null> {
+  private async getGammaMarketFallback(
+    conditionId: string,
+  ): Promise<GammaMarket | null> {
     const url = `${config.polymarket.gammaUrl}/markets?condition_id=${conditionId}`;
-    
+
     try {
       const t0 = Date.now();
       const response = await fetch(url, {
@@ -689,8 +778,8 @@ export class PolymarketClient {
       }
 
       // Find the market that matches our conditionId exactly
-      const market = markets.data.find(m => m.conditionId === conditionId);
-      
+      const market = markets.data.find((m) => m.conditionId === conditionId);
+
       if (market) {
         this.gammaMarketCache.set(conditionId, {
           data: market,
@@ -700,7 +789,10 @@ export class PolymarketClient {
 
       return market || null;
     } catch (error) {
-      console.error(`[PolymarketClient] Fallback also failed for ${conditionId}:`, error);
+      console.error(
+        `[PolymarketClient] Fallback also failed for ${conditionId}:`,
+        error,
+      );
       return null;
     }
   }
@@ -708,7 +800,10 @@ export class PolymarketClient {
   /**
    * Fetch current price for a token
    */
-  async getPrice(tokenId: string, side: "buy" | "sell" = "buy"): Promise<string | null> {
+  async getPrice(
+    tokenId: string,
+    side: "buy" | "sell" = "buy",
+  ): Promise<string | null> {
     // Check cache first
     const cacheKey = `${tokenId}-${side}`;
     const cached = this.priceCache.get(cacheKey);
@@ -763,7 +858,10 @@ export class PolymarketClient {
       return priceStr;
     } catch (error) {
       // Keep noise down for common cases (e.g., 404 handled above).
-      console.error(`[PolymarketClient] Error fetching price for ${tokenId}:`, error);
+      console.error(
+        `[PolymarketClient] Error fetching price for ${tokenId}:`,
+        error,
+      );
       return null;
     }
   }
@@ -854,10 +952,10 @@ export class PolymarketClient {
     // Check database setting for dry run mode, unless forceLive is true
     const { getSystemService } = await import("./system.js");
     const settings = await getSystemService().getSettings();
-    
+
     // Get trade execution mode
     const executionMode = settings.tradeExecutionMode || "LIMIT";
-    
+
     if (settings.dryRunMode && !params.forceLive) {
       // =========================================================================
       // DRY-RUN SIMULATION
@@ -870,11 +968,11 @@ export class PolymarketClient {
       const simulateLatency = async (): Promise<number> => {
         const rand = Math.random();
         let latencyMs: number;
-        
-        if (rand < 0.70) {
+
+        if (rand < 0.7) {
           // 70% normal: 200-400ms
           latencyMs = 200 + Math.random() * 200;
-        } else if (rand < 0.90) {
+        } else if (rand < 0.9) {
           // 20% busy: 400-800ms
           latencyMs = 400 + Math.random() * 400;
         } else if (rand < 0.98) {
@@ -884,22 +982,24 @@ export class PolymarketClient {
           // 2% spike: 1500-2500ms
           latencyMs = 1500 + Math.random() * 1000;
         }
-        
-        await new Promise(resolve => setTimeout(resolve, latencyMs));
+
+        await new Promise((resolve) => setTimeout(resolve, latencyMs));
         return Math.round(latencyMs);
       };
-      
+
       const startTime = Date.now();
       const isBuy = params.side.toUpperCase() === "BUY";
-      
+
       // Get current market price for reference
       const currentPrice = await this.getPrice(
         params.tokenId,
-        params.side.toLowerCase() as "buy" | "sell"
+        params.side.toLowerCase() as "buy" | "sell",
       );
-      
+
       if (!currentPrice) {
-        console.error("[PolymarketClient] DRY RUN - Could not fetch market price");
+        console.error(
+          "[PolymarketClient] DRY RUN - Could not fetch market price",
+        );
         return {
           orderId: `dry-run-${Date.now()}`,
           status: "failed",
@@ -910,36 +1010,45 @@ export class PolymarketClient {
 
       const whalePriceNum = parseFloat(params.price || currentPrice);
       const marketPriceNum = parseFloat(currentPrice);
-      
+
       // Calculate price difference from whale's trade
       const priceDiff = marketPriceNum - whalePriceNum;
-      const priceDiffPct = whalePriceNum > 0 ? (priceDiff / whalePriceNum) * 100 : 0;
-      
+      const priceDiffPct =
+        whalePriceNum > 0 ? (priceDiff / whalePriceNum) * 100 : 0;
+
       // Determine if price moved against us
       const isUnfavorable = isBuy ? priceDiff > 0 : priceDiff < 0;
-      const priceDirection = isBuy 
-        ? (priceDiff > 0 ? "WORSE (paying more)" : priceDiff < 0 ? "BETTER (paying less)" : "SAME")
-        : (priceDiff > 0 ? "BETTER (selling higher)" : priceDiff < 0 ? "WORSE (selling lower)" : "SAME");
+      const priceDirection = isBuy
+        ? priceDiff > 0
+          ? "WORSE (paying more)"
+          : priceDiff < 0
+            ? "BETTER (paying less)"
+            : "SAME"
+        : priceDiff > 0
+          ? "BETTER (selling higher)"
+          : priceDiff < 0
+            ? "WORSE (selling lower)"
+            : "SAME";
 
       // Simulate order execution latency
       const simulatedLatencyMs = await simulateLatency();
       const totalLatencyMs = Date.now() - startTime;
-      
+
       if (executionMode === "MARKET") {
         // =========================================================================
         // TRUE MARKET ORDER SIMULATION
         // =========================================================================
         // Market orders sweep the orderbook and can experience slippage
         // We simulate this by adding random slippage to the fill price
-        
+
         // Slippage simulation based on order size and market conditions
         // Small orders: 0-0.5% slippage
-        // Medium orders: 0.5-2% slippage  
+        // Medium orders: 0.5-2% slippage
         // Large orders: 1-5% slippage
         const sizeNum = parseFloat(params.size);
         let slippagePct: number;
         const slippageRand = Math.random();
-        
+
         if (sizeNum < 10) {
           // Small order: 0-0.5%
           slippagePct = slippageRand * 0.5;
@@ -950,15 +1059,15 @@ export class PolymarketClient {
           // Large order: 1-5%
           slippagePct = 1 + slippageRand * 4;
         }
-        
+
         // For BUY, slippage means paying MORE (price goes up)
         // For SELL, slippage means getting LESS (price goes down)
-        const slippageMultiplier = isBuy 
-          ? (1 + slippagePct / 100) 
-          : (1 - slippagePct / 100);
-        
+        const slippageMultiplier = isBuy
+          ? 1 + slippagePct / 100
+          : 1 - slippagePct / 100;
+
         const simulatedFillPrice = marketPriceNum * slippageMultiplier;
-        
+
         console.log("[PolymarketClient] DRY RUN - TRUE MARKET ORDER:", {
           mode: "MARKET",
           side: params.side,
@@ -973,7 +1082,7 @@ export class PolymarketClient {
           simulatedLatencyMs,
           totalLatencyMs,
         });
-        
+
         return {
           orderId: `dry-run-market-${Date.now()}`,
           status: "simulated",
@@ -985,7 +1094,7 @@ export class PolymarketClient {
         // LIMIT ORDER SIMULATION (current behavior)
         // =========================================================================
         // We place at current market price, no slippage simulation
-        
+
         console.log("[PolymarketClient] DRY RUN - LIMIT ORDER (FOK):", {
           mode: "LIMIT",
           side: params.side,
@@ -998,7 +1107,7 @@ export class PolymarketClient {
           simulatedLatencyMs,
           totalLatencyMs,
         });
-        
+
         return {
           orderId: `dry-run-limit-${Date.now()}`,
           status: "simulated",
@@ -1009,7 +1118,7 @@ export class PolymarketClient {
     }
 
     await this.rateLimiter.acquireTrade();
-    
+
     const isBuy = params.side.toUpperCase() === "BUY";
 
     console.log(`[PolymarketClient] Placing LIVE order via official SDK:`, {
@@ -1025,9 +1134,9 @@ export class PolymarketClient {
       const size = parseFloat(params.size);
       // SDK uses string enum: "BUY" or "SELL"
       const side = params.side.toUpperCase() as "BUY" | "SELL";
-      
+
       let result: any;
-      
+
       if (executionMode === "MARKET") {
         // =========================================================================
         // TRUE MARKET ORDER (FOK - Fill or Kill)
@@ -1036,29 +1145,37 @@ export class PolymarketClient {
         // - For BUY: amount = USD to spend (SDK calculates shares from orderbook)
         // - For SELL: amount = shares to sell
         // - No price = SDK uses best available price
-        
+
         // Get current price to calculate USD amount for BUY orders
-        const currentPrice = await this.getPrice(params.tokenId, params.side.toLowerCase() as "buy" | "sell");
+        const currentPrice = await this.getPrice(
+          params.tokenId,
+          params.side.toLowerCase() as "buy" | "sell",
+        );
         if (!currentPrice) {
           throw new Error("Could not fetch current price for market order");
         }
-        
+
         // For BUY: convert shares to USD amount (shares * price = USD)
         // For SELL: use shares directly
-        const amount = isBuy 
-          ? size * parseFloat(currentPrice)  // USD to spend
-          : size;                             // Shares to sell
-        
+        const amount = isBuy
+          ? size * parseFloat(currentPrice) // USD to spend
+          : size; // Shares to sell
+
         const order = {
           tokenID: params.tokenId,
           // No price! True market order - SDK finds best available
           amount: amount,
           side: side,
         };
-        console.log(`[PolymarketClient] Creating TRUE MARKET order (no price specified):`, {
-          ...order,
-          note: isBuy ? `Spending ~$${amount.toFixed(2)} USD` : `Selling ${amount} shares`,
-        });
+        console.log(
+          `[PolymarketClient] Creating TRUE MARKET order (no price specified):`,
+          {
+            ...order,
+            note: isBuy
+              ? `Spending ~$${amount.toFixed(2)} USD`
+              : `Selling ${amount} shares`,
+          },
+        );
         result = await client.createAndPostMarketOrder(order);
       } else if (params.price) {
         // =========================================================================
@@ -1077,7 +1194,10 @@ export class PolymarketClient {
         // LIMIT MODE but no price specified - fetch current price first
         // =========================================================================
         // This is the "safe" approach: we know what price we're targeting
-        const currentPrice = await this.getPrice(params.tokenId, params.side.toLowerCase() as "buy" | "sell");
+        const currentPrice = await this.getPrice(
+          params.tokenId,
+          params.side.toLowerCase() as "buy" | "sell",
+        );
         if (!currentPrice) {
           throw new Error("Could not fetch current price for order");
         }
@@ -1087,14 +1207,20 @@ export class PolymarketClient {
           size: size,
           side: side,
         };
-        console.log(`[PolymarketClient] Creating limit-style market order at price ${currentPrice}:`, order);
+        console.log(
+          `[PolymarketClient] Creating limit-style market order at price ${currentPrice}:`,
+          order,
+        );
         result = await client.createAndPostMarketOrder(order);
       }
 
       // The SDK may return either:
       // - a payload object (order fields directly), OR
       // - an HTTP response wrapper (e.g. axios-style) with { status: number, data: payload }
-      const httpStatus = typeof result?.status === "number" ? (result.status as number) : undefined;
+      const httpStatus =
+        typeof result?.status === "number"
+          ? (result.status as number)
+          : undefined;
       const payload = httpStatus !== undefined ? result?.data : result;
 
       if (httpStatus !== undefined && httpStatus >= 400) {
@@ -1106,12 +1232,20 @@ export class PolymarketClient {
           result?.response?.data ??
           result;
         const detail = {
-          order: { tokenId: params.tokenId, side: params.side, size: params.size, price: params.price },
+          order: {
+            tokenId: params.tokenId,
+            side: params.side,
+            size: params.size,
+            price: params.price,
+          },
           httpStatus,
           statusText: result?.statusText,
           error: errorPayload,
           // include a small slice of the raw wrapper for debugging
-          wrapperKeys: result && typeof result === "object" ? Object.keys(result) : undefined,
+          wrapperKeys:
+            result && typeof result === "object"
+              ? Object.keys(result)
+              : undefined,
         };
         throw new Error(`CLOB ${httpStatus}: ${this.safeStringify(detail)}`);
       }
@@ -1144,7 +1278,12 @@ export class PolymarketClient {
       const data = anyErr?.response?.data;
       if (typeof status === "number") {
         const detail = {
-          order: { tokenId: params.tokenId, side: params.side, size: params.size, price: params.price },
+          order: {
+            tokenId: params.tokenId,
+            side: params.side,
+            size: params.size,
+            price: params.price,
+          },
           httpStatus: status,
           statusText: anyErr?.response?.statusText,
           data,
@@ -1190,7 +1329,10 @@ export class PolymarketClient {
 
       return response.ok;
     } catch (error) {
-      console.error(`[PolymarketClient] Error canceling order ${orderId}:`, error);
+      console.error(
+        `[PolymarketClient] Error canceling order ${orderId}:`,
+        error,
+      );
       throw error;
     }
   }
@@ -1234,7 +1376,10 @@ export class PolymarketClient {
         avgPrice: data.avg_fill_price,
       };
     } catch (error) {
-      console.error(`[PolymarketClient] Error getting order status ${orderId}:`, error);
+      console.error(
+        `[PolymarketClient] Error getting order status ${orderId}:`,
+        error,
+      );
       throw error;
     }
   }
@@ -1253,7 +1398,10 @@ export class PolymarketClient {
     const { getSystemService } = await import("./system.js");
     const settings = await getSystemService().getSettings();
     if (settings.dryRunMode) {
-      console.log("[PolymarketClient] DRY RUN - Would redeem position:", params);
+      console.log(
+        "[PolymarketClient] DRY RUN - Would redeem position:",
+        params,
+      );
       return { success: true, transactionHash: `dry-run-${Date.now()}` };
     }
 
@@ -1307,8 +1455,18 @@ export class PolymarketClient {
   }
 
   getDetailedRateLimiterStatus(): {
-    read: { available: number; max: number; refillRatePerSec: number; timeToFullMs: number };
-    trade: { available: number; max: number; refillRatePerSec: number; timeToFullMs: number };
+    read: {
+      available: number;
+      max: number;
+      refillRatePerSec: number;
+      timeToFullMs: number;
+    };
+    trade: {
+      available: number;
+      max: number;
+      refillRatePerSec: number;
+      timeToFullMs: number;
+    };
   } {
     return this.rateLimiter.getDetailedStatus();
   }
@@ -1322,7 +1480,11 @@ export class PolymarketClient {
   /**
    * Update price cache from realtime stream events.
    */
-  updatePriceCache(tokenId: string, price: string, side: "buy" | "sell" | "mid" = "mid"): void {
+  updatePriceCache(
+    tokenId: string,
+    price: string,
+    side: "buy" | "sell" | "mid" = "mid",
+  ): void {
     const cacheKey = `${tokenId}-${side === "mid" ? "buy" : side}`;
     this.priceCache.set(cacheKey, {
       data: price,
@@ -1341,7 +1503,11 @@ export class PolymarketClient {
    * Generate L2 Auth headers with HMAC signature for Polymarket CLOB API
    * Based on py-clob-client implementation
    */
-  private getL2AuthHeaders(method: string, path: string, body: string = ""): Record<string, string> {
+  private getL2AuthHeaders(
+    method: string,
+    path: string,
+    body: string = "",
+  ): Record<string, string> {
     const headers: Record<string, string> = {
       Accept: "application/json",
       "Content-Type": "application/json",
@@ -1350,22 +1516,28 @@ export class PolymarketClient {
     };
 
     // If no API credentials, return basic headers
-    if (!config.polymarket.apiKey || !config.polymarket.apiSecret || !config.polymarket.apiPassphrase) {
+    if (
+      !config.polymarket.apiKey ||
+      !config.polymarket.apiSecret ||
+      !config.polymarket.apiPassphrase
+    ) {
       console.warn("[PolymarketClient] Missing API credentials for L2 Auth");
       return headers;
     }
 
     if (!config.wallet.address) {
-      console.warn("[PolymarketClient] Missing wallet address for L2 Auth - set EXECUTION_WALLET_ADDRESS in .env");
+      console.warn(
+        "[PolymarketClient] Missing wallet address for L2 Auth - set EXECUTION_WALLET_ADDRESS in .env",
+      );
       return headers;
     }
 
     const timestamp = Math.floor(Date.now() / 1000).toString();
-    
+
     // Build the message to sign: timestamp + method + path + body
     // Format from py-clob-client: timestamp + method + requestPath + body
     const message = timestamp + method.toUpperCase() + path + body;
-    
+
     // Create HMAC-SHA256 signature using API secret
     const crypto = require("crypto");
     // Try with secret as-is (not base64 decoded) - Polymarket may expect this
@@ -1424,16 +1596,25 @@ export class PolymarketClient {
       }
 
       const data = await response.json();
-      
+
       // Parse and return market info with outcomes
       return (data || []).map((market: any) => {
-        const outcomes = market.outcomes ? 
-          (typeof market.outcomes === 'string' ? JSON.parse(market.outcomes) : market.outcomes) : [];
-        const tokens = market.clob_token_ids ? 
-          (typeof market.clob_token_ids === 'string' ? JSON.parse(market.clob_token_ids) : market.clob_token_ids) : [];
-        const prices = market.outcome_prices ?
-          (typeof market.outcome_prices === 'string' ? JSON.parse(market.outcome_prices) : market.outcome_prices) : [];
-        
+        const outcomes = market.outcomes
+          ? typeof market.outcomes === "string"
+            ? JSON.parse(market.outcomes)
+            : market.outcomes
+          : [];
+        const tokens = market.clob_token_ids
+          ? typeof market.clob_token_ids === "string"
+            ? JSON.parse(market.clob_token_ids)
+            : market.clob_token_ids
+          : [];
+        const prices = market.outcome_prices
+          ? typeof market.outcome_prices === "string"
+            ? JSON.parse(market.outcome_prices)
+            : market.outcome_prices
+          : [];
+
         return {
           question: market.question,
           slug: market.slug,
@@ -1462,4 +1643,3 @@ export function getPolymarketClient(): PolymarketClient {
   }
   return clientInstance;
 }
-

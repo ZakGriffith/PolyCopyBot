@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 async function createTable() {
   try {
     console.log("Creating trade_archive table...");
-    
+
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS trade_archive (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
@@ -55,17 +55,29 @@ async function createTable() {
       )
     `);
     console.log("Table created!");
-    
+
     // Create indexes
     console.log("Creating indexes...");
-    await db.execute(sql`CREATE INDEX IF NOT EXISTS trade_archive_session_idx ON trade_archive (session_id)`);
-    await db.execute(sql`CREATE INDEX IF NOT EXISTS trade_archive_archived_at_idx ON trade_archive (archived_at)`);
-    await db.execute(sql`CREATE INDEX IF NOT EXISTS trade_archive_mode_idx ON trade_archive (mode)`);
-    await db.execute(sql`CREATE INDEX IF NOT EXISTS trade_archive_bot_action_idx ON trade_archive (bot_action)`);
-    await db.execute(sql`CREATE INDEX IF NOT EXISTS trade_archive_observed_at_idx ON trade_archive (observed_at)`);
-    await db.execute(sql`CREATE INDEX IF NOT EXISTS trade_archive_watched_address_idx ON trade_archive (watched_address)`);
+    await db.execute(
+      sql`CREATE INDEX IF NOT EXISTS trade_archive_session_idx ON trade_archive (session_id)`,
+    );
+    await db.execute(
+      sql`CREATE INDEX IF NOT EXISTS trade_archive_archived_at_idx ON trade_archive (archived_at)`,
+    );
+    await db.execute(
+      sql`CREATE INDEX IF NOT EXISTS trade_archive_mode_idx ON trade_archive (mode)`,
+    );
+    await db.execute(
+      sql`CREATE INDEX IF NOT EXISTS trade_archive_bot_action_idx ON trade_archive (bot_action)`,
+    );
+    await db.execute(
+      sql`CREATE INDEX IF NOT EXISTS trade_archive_observed_at_idx ON trade_archive (observed_at)`,
+    );
+    await db.execute(
+      sql`CREATE INDEX IF NOT EXISTS trade_archive_watched_address_idx ON trade_archive (watched_address)`,
+    );
     console.log("Indexes created!");
-    
+
     console.log("✅ trade_archive table ready!");
     process.exit(0);
   } catch (error) {

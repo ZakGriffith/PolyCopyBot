@@ -9,7 +9,7 @@ import { toDecimal } from "../types/index.js";
 
 /**
  * Auto-Redemption Service
- * 
+ *
  * Periodically checks open positions for resolved markets
  * and automatically redeems winning positions.
  */
@@ -30,7 +30,9 @@ export class RedeemerService {
   async start(): Promise<void> {
     if (this.isRunning) return;
 
-    console.log("[Redeemer] Starting auto-redemption service (every 1 minute)...");
+    console.log(
+      "[Redeemer] Starting auto-redemption service (every 1 minute)...",
+    );
     console.log("[Redeemer] Starting price updater (every 30 seconds)...");
     this.isRunning = true;
 
@@ -65,7 +67,9 @@ export class RedeemerService {
         const reconciler = getReconciliationService();
         const result = await reconciler.autoCloseMissingOnChain();
         if (result.closed > 0) {
-          console.log(`[Redeemer] Reconcile hygiene closed ${result.closed} phantom open position group(s)`);
+          console.log(
+            `[Redeemer] Reconcile hygiene closed ${result.closed} phantom open position group(s)`,
+          );
         }
       } catch (err) {
         console.warn("[Redeemer] Reconcile hygiene failed:", err);
@@ -79,7 +83,9 @@ export class RedeemerService {
       }
     }, 10 * 1000);
 
-    console.log("[Redeemer] Started - redemptions every 1 min, prices every 30 sec");
+    console.log(
+      "[Redeemer] Started - redemptions every 1 min, prices every 30 sec",
+    );
   }
 
   /**
@@ -114,7 +120,10 @@ export class RedeemerService {
    * In live mode: fetches real prices from Polymarket API
    * In dry run mode: uses lastPrice from when trade was executed (no API calls)
    */
-  async updateOpenPositionPrices(): Promise<{ updated: number; errors: number }> {
+  async updateOpenPositionPrices(): Promise<{
+    updated: number;
+    errors: number;
+  }> {
     const openPositions = await db
       .select()
       .from(positions)
@@ -126,11 +135,12 @@ export class RedeemerService {
 
     // Check if we're in dry run mode
     const dryRunMode = await this.getSystemState("dry_run_mode");
-    
+
     let updated = 0;
     let errors = 0;
 
-    const useLivePrices = !dryRunMode || config.safety.dryRunLivePrices === true;
+    const useLivePrices =
+      !dryRunMode || config.safety.dryRunLivePrices === true;
     const isLiveMode = !dryRunMode;
     let shouldTriggerRedeemCheck = false;
 
@@ -160,17 +170,21 @@ export class RedeemerService {
       }
 
       if (updated > 0) {
-        console.log(`[Redeemer] Updated unrealized P/L for ${updated} dry-run positions`);
+        console.log(
+          `[Redeemer] Updated unrealized P/L for ${updated} dry-run positions`,
+        );
       }
       return { updated, errors };
     }
 
     // Live (or dry-run live pricing): fetch real prices from Polymarket API
-    const outcomeIds = [...new Set(openPositions.map(p => p.outcomeId))];
+    const outcomeIds = [...new Set(openPositions.map((p) => p.outcomeId))];
     const priceMap = new Map<string, number>();
-    
-    console.log(`[Redeemer] Fetching prices for ${outcomeIds.length} unique outcomes...`);
-    
+
+    console.log(
+      `[Redeemer] Fetching prices for ${outcomeIds.length} unique outcomes...`,
+    );
+
     for (const outcomeId of outcomeIds) {
       try {
         const priceStr = await this.client.getPrice(outcomeId);
@@ -181,13 +195,15 @@ export class RedeemerService {
         // Silently continue - some prices may fail
       }
     }
-    
-    console.log(`[Redeemer] Got ${priceMap.size} prices out of ${outcomeIds.length} outcomes`);
+
+    console.log(
+      `[Redeemer] Got ${priceMap.size} prices out of ${outcomeIds.length} outcomes`,
+    );
 
     // Update each position with new price and unrealized P/L
     for (const position of openPositions) {
       const currentPrice = priceMap.get(position.outcomeId);
-      
+
       if (currentPrice === undefined) {
         // If we can't fetch a live price but lastPrice is already at 0/1, close it anyway.
         if (position.lastPrice) {
@@ -195,7 +211,7 @@ export class RedeemerService {
           if (cachedPrice < 0.001 || cachedPrice > 0.999) {
             const outcomeHint = cachedPrice > 0.999 ? "WINNER" : "LOSER";
             console.log(
-              `[Redeemer] Closing ${outcomeHint} by cached price for ${position.marketQuestion?.slice(0, 40)}... (price=${cachedPrice})`
+              `[Redeemer] Closing ${outcomeHint} by cached price for ${position.marketQuestion?.slice(0, 40)}... (price=${cachedPrice})`,
             );
             if (isLiveMode) {
               shouldTriggerRedeemCheck = true;
@@ -216,7 +232,7 @@ export class RedeemerService {
       if (currentPrice < 0.001 || currentPrice > 0.999) {
         const outcomeHint = currentPrice > 0.999 ? "WINNER" : "LOSER";
         console.log(
-          `[Redeemer] Closing ${outcomeHint} by price for ${position.marketQuestion?.slice(0, 40)}... (price=${currentPrice})`
+          `[Redeemer] Closing ${outcomeHint} by price for ${position.marketQuestion?.slice(0, 40)}... (price=${currentPrice})`,
         );
         if (isLiveMode) {
           shouldTriggerRedeemCheck = true;
@@ -236,7 +252,7 @@ export class RedeemerService {
         if (cachedPrice < 0.001 || cachedPrice > 0.999) {
           const outcomeHint = cachedPrice > 0.999 ? "WINNER" : "LOSER";
           console.log(
-            `[Redeemer] Closing ${outcomeHint} by cached price for ${position.marketQuestion?.slice(0, 40)}... (price=${cachedPrice})`
+            `[Redeemer] Closing ${outcomeHint} by cached price for ${position.marketQuestion?.slice(0, 40)}... (price=${cachedPrice})`,
           );
           if (isLiveMode) {
             shouldTriggerRedeemCheck = true;
@@ -305,7 +321,9 @@ export class RedeemerService {
     const killSwitch = await this.getSystemState("kill_switch_active");
     if (killSwitch === true) {
       // Kill switch should not block redemptions (exits/redeems are safety actions).
-      console.log("[Redeemer] Kill switch active, continuing redemption check (BUYs are halted, redemptions allowed)");
+      console.log(
+        "[Redeemer] Kill switch active, continuing redemption check (BUYs are halted, redemptions allowed)",
+      );
     }
 
     const dryRunMode = await this.getSystemState("dry_run_mode");
@@ -321,7 +339,9 @@ export class RedeemerService {
       .where(eq(positions.isOpen, true));
 
     if (openPositions.length > 0) {
-      console.log(`[Redeemer] Checking ${openPositions.length} database positions...`);
+      console.log(
+        `[Redeemer] Checking ${openPositions.length} database positions...`,
+      );
 
       for (const position of openPositions) {
         try {
@@ -334,18 +354,21 @@ export class RedeemerService {
           const priceIndicatesLoser = currentPrice <= 0.01;
 
           // Check if market has resolved - pass outcomeId for more reliable API query
-          const marketInfo = await this.client.getMarketResolution(position.marketId, position.outcomeId);
+          const marketInfo = await this.client.getMarketResolution(
+            position.marketId,
+            position.outcomeId,
+          );
 
           // If market is officially resolved, use that info
           if (marketInfo.resolved) {
             const isWinner = this.checkWinningOutcome(
               position.outcomeId,
-              marketInfo.winningOutcome
+              marketInfo.winningOutcome,
             );
 
             if (!isWinner) {
               console.log(
-                `[Redeemer] Position ${position.id} lost (market resolved to different outcome)`
+                `[Redeemer] Position ${position.id} lost (market resolved to different outcome)`,
               );
               await this.closeLosingPosition(position);
               continue;
@@ -353,39 +376,47 @@ export class RedeemerService {
 
             // We won! Try on-chain redemption
             console.log(
-              `[Redeemer] Position ${position.id} WON! Redeeming ${position.size} shares...`
+              `[Redeemer] Position ${position.id} WON! Redeeming ${position.size} shares...`,
             );
 
             const result = await this.redeemPosition(position, marketInfo);
 
             if (result.success) {
               redeemed++;
-              console.log(`[Redeemer] Successfully redeemed position ${position.id}`);
+              console.log(
+                `[Redeemer] Successfully redeemed position ${position.id}`,
+              );
             } else {
               errors++;
-              console.error(`[Redeemer] Failed to redeem position ${position.id}`);
+              console.error(
+                `[Redeemer] Failed to redeem position ${position.id}`,
+              );
             }
-          } 
+          }
           // If market not officially resolved but price indicates winner ($0.99+)
           else if (priceIndicatesWinner) {
             console.log(
-              `[Redeemer] Position ${position.id} price at $${currentPrice.toFixed(2)} - treating as winner (market not yet officially resolved)`
+              `[Redeemer] Position ${position.id} price at $${currentPrice.toFixed(2)} - treating as winner (market not yet officially resolved)`,
             );
-            
+
             const result = await this.redeemPosition(position, marketInfo);
 
             if (result.success) {
               redeemed++;
-              console.log(`[Redeemer] Successfully redeemed position ${position.id} (price-based)`);
+              console.log(
+                `[Redeemer] Successfully redeemed position ${position.id} (price-based)`,
+              );
             } else {
               errors++;
-              console.error(`[Redeemer] Failed to redeem position ${position.id}`);
+              console.error(
+                `[Redeemer] Failed to redeem position ${position.id}`,
+              );
             }
           }
           // If market not officially resolved but price indicates loser ($0.01-)
           else if (priceIndicatesLoser) {
             console.log(
-              `[Redeemer] Position ${position.id} price at $${currentPrice.toFixed(2)} - treating as loser (market not yet officially resolved)`
+              `[Redeemer] Position ${position.id} price at $${currentPrice.toFixed(2)} - treating as loser (market not yet officially resolved)`,
             );
             await this.closeLosingPosition(position);
           }
@@ -395,7 +426,10 @@ export class RedeemerService {
           }
         } catch (error) {
           errors++;
-          console.error(`[Redeemer] Error checking position ${position.id}:`, error);
+          console.error(
+            `[Redeemer] Error checking position ${position.id}:`,
+            error,
+          );
         }
 
         // Small delay between API calls to be nice to rate limiter
@@ -406,15 +440,19 @@ export class RedeemerService {
     // PART 2: Check actual wallet positions on Polymarket (catches positions not in DB)
     if (!dryRunMode) {
       try {
-        console.log("[Redeemer] Checking actual wallet positions on Polymarket...");
+        console.log(
+          "[Redeemer] Checking actual wallet positions on Polymarket...",
+        );
         const onChainRedeemer = getOnChainRedeemerService();
         const walletResult = await onChainRedeemer.redeemAllWinningPositions();
-        
+
         checked += walletResult.totalChecked;
         redeemed += walletResult.totalRedeemed;
-        
+
         if (walletResult.totalRedeemed > 0) {
-          console.log(`[Redeemer] On-chain redemption: ${walletResult.totalRedeemed} positions, $${walletResult.totalUsdcRedeemed.toFixed(2)} USDC`);
+          console.log(
+            `[Redeemer] On-chain redemption: ${walletResult.totalRedeemed} positions, $${walletResult.totalUsdcRedeemed.toFixed(2)} USDC`,
+          );
         }
       } catch (error) {
         console.error("[Redeemer] Error during on-chain redemption:", error);
@@ -423,7 +461,7 @@ export class RedeemerService {
     }
 
     console.log(
-      `[Redeemer] Check complete: ${checked} checked, ${redeemed} redeemed, ${errors} errors`
+      `[Redeemer] Check complete: ${checked} checked, ${redeemed} redeemed, ${errors} errors`,
     );
 
     return { checked, redeemed, errors };
@@ -434,7 +472,7 @@ export class RedeemerService {
    */
   private checkWinningOutcome(
     ourOutcomeId: string,
-    winningOutcome: string | null
+    winningOutcome: string | null,
   ): boolean {
     if (!winningOutcome) return false;
     return ourOutcomeId === winningOutcome;
@@ -446,7 +484,7 @@ export class RedeemerService {
    */
   private async redeemPosition(
     position: typeof positions.$inferSelect,
-    _marketInfo: { conditionId?: string }
+    _marketInfo: { conditionId?: string },
   ): Promise<{ success: boolean }> {
     try {
       // Calculate P/L: For winning position, payout = size (at price $1)
@@ -458,7 +496,7 @@ export class RedeemerService {
       const dryRunMode = await this.getSystemState("dry_run_mode");
       if (dryRunMode) {
         console.log(
-          `[Redeemer] DRY RUN - Would redeem: ${position.size} shares, P/L: $${realizedPnl.toFixed(2)}`
+          `[Redeemer] DRY RUN - Would redeem: ${position.size} shares, P/L: $${realizedPnl.toFixed(2)}`,
         );
       } else {
         // Use on-chain redemption via CTF contract
@@ -490,7 +528,7 @@ export class RedeemerService {
       // Note: We don't record auto-redemptions in executed_trades since they don't have
       // corresponding execution_intents. The position update with realizedPnl is sufficient.
       console.log(
-        `[Redeemer] Position ${position.id} closed as WINNER, P/L: $${realizedPnl.toFixed(2)}`
+        `[Redeemer] Position ${position.id} closed as WINNER, P/L: $${realizedPnl.toFixed(2)}`,
       );
 
       return { success: true };
@@ -505,7 +543,7 @@ export class RedeemerService {
    * Sets final price to 1.0 for accurate P/L display
    */
   private async closeWinningPosition(
-    position: typeof positions.$inferSelect
+    position: typeof positions.$inferSelect,
   ): Promise<void> {
     const size = toDecimal(position.size);
     const avgEntry = toDecimal(position.averageEntryPrice);
@@ -526,7 +564,7 @@ export class RedeemerService {
       .where(eq(positions.id, position.id));
 
     console.log(
-      `[Redeemer] Closed winning position ${position.id}, profit: $${profit.toFixed(2)}`
+      `[Redeemer] Closed winning position ${position.id}, profit: $${profit.toFixed(2)}`,
     );
   }
 
@@ -535,7 +573,7 @@ export class RedeemerService {
    * Sets final price to 0.0 for accurate P/L display
    */
   private async closeLosingPosition(
-    position: typeof positions.$inferSelect
+    position: typeof positions.$inferSelect,
   ): Promise<void> {
     const size = toDecimal(position.size);
     const avgEntry = toDecimal(position.averageEntryPrice);
@@ -554,7 +592,7 @@ export class RedeemerService {
       .where(eq(positions.id, position.id));
 
     console.log(
-      `[Redeemer] Closed losing position ${position.id}, loss: $${loss.toFixed(2)}`
+      `[Redeemer] Closed losing position ${position.id}, loss: $${loss.toFixed(2)}`,
     );
   }
 
@@ -585,4 +623,3 @@ export function getRedeemerService(): RedeemerService {
   }
   return redeemerInstance;
 }
-

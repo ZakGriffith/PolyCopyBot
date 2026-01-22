@@ -219,12 +219,8 @@
           "name": "executed_trades_execution_intent_id_execution_intents_id_fk",
           "tableFrom": "executed_trades",
           "tableTo": "execution_intents",
-          "columnsFrom": [
-            "execution_intent_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["execution_intent_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -232,12 +228,8 @@
           "name": "executed_trades_watched_address_id_watched_addresses_id_fk",
           "tableFrom": "executed_trades",
           "tableTo": "watched_addresses",
-          "columnsFrom": [
-            "watched_address_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["watched_address_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -245,12 +237,8 @@
           "name": "executed_trades_observed_trade_id_observed_trades_id_fk",
           "tableFrom": "executed_trades",
           "tableTo": "observed_trades",
-          "columnsFrom": [
-            "observed_trade_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["observed_trade_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -453,12 +441,8 @@
           "name": "execution_intents_observed_trade_id_observed_trades_id_fk",
           "tableFrom": "execution_intents",
           "tableTo": "observed_trades",
-          "columnsFrom": [
-            "observed_trade_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["observed_trade_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -466,12 +450,8 @@
           "name": "execution_intents_watched_address_id_watched_addresses_id_fk",
           "tableFrom": "execution_intents",
           "tableTo": "watched_addresses",
-          "columnsFrom": [
-            "watched_address_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["watched_address_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -588,9 +568,7 @@
         "market_cache_market_id_unique": {
           "name": "market_cache_market_id_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "market_id"
-          ]
+          "columns": ["market_id"]
         }
       },
       "policies": {},
@@ -788,12 +766,8 @@
           "name": "observed_trades_watched_address_id_watched_addresses_id_fk",
           "tableFrom": "observed_trades",
           "tableTo": "watched_addresses",
-          "columnsFrom": [
-            "watched_address_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["watched_address_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -936,12 +910,8 @@
           "name": "pnl_snapshots_watched_address_id_watched_addresses_id_fk",
           "tableFrom": "pnl_snapshots",
           "tableTo": "watched_addresses",
-          "columnsFrom": [
-            "watched_address_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["watched_address_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -1153,12 +1123,8 @@
           "name": "positions_watched_address_id_watched_addresses_id_fk",
           "tableFrom": "positions",
           "tableTo": "watched_addresses",
-          "columnsFrom": [
-            "watched_address_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["watched_address_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -1324,12 +1290,8 @@
           "name": "skipped_trades_observed_trade_id_observed_trades_id_fk",
           "tableFrom": "skipped_trades",
           "tableTo": "observed_trades",
-          "columnsFrom": [
-            "observed_trade_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["observed_trade_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -1337,12 +1299,8 @@
           "name": "skipped_trades_watched_address_id_watched_addresses_id_fk",
           "tableFrom": "skipped_trades",
           "tableTo": "watched_addresses",
-          "columnsFrom": [
-            "watched_address_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["watched_address_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -1350,12 +1308,8 @@
           "name": "skipped_trades_execution_intent_id_execution_intents_id_fk",
           "tableFrom": "skipped_trades",
           "tableTo": "execution_intents",
-          "columnsFrom": [
-            "execution_intent_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["execution_intent_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -1734,12 +1688,8 @@
           "name": "system_errors_watched_address_id_watched_addresses_id_fk",
           "tableFrom": "system_errors",
           "tableTo": "watched_addresses",
-          "columnsFrom": [
-            "watched_address_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["watched_address_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -1747,12 +1697,8 @@
           "name": "system_errors_observed_trade_id_observed_trades_id_fk",
           "tableFrom": "system_errors",
           "tableTo": "observed_trades",
-          "columnsFrom": [
-            "observed_trade_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["observed_trade_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -1760,12 +1706,8 @@
           "name": "system_errors_execution_intent_id_execution_intents_id_fk",
           "tableFrom": "system_errors",
           "tableTo": "execution_intents",
-          "columnsFrom": [
-            "execution_intent_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["execution_intent_id"],
+          "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -1820,9 +1762,7 @@
         "system_state_key_unique": {
           "name": "system_state_key_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "key"
-          ]
+          "columns": ["key"]
         }
       },
       "policies": {},

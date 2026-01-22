@@ -7,6 +7,7 @@ import { getPolymarketClient } from "../../services/polymarket-client.js";
 import { getWatcherService } from "../../services/watcher.js";
 import { getExecutorService } from "../../services/executor.js";
 import { getRedeemerService } from "../../services/redeemer.js";
+import { getTradeActivityTracker } from "../../services/rate-limiter.js";
 import { SystemSettingsSchema } from "../../types/index.js";
 import { db } from "../../db/index.js";
 import { Queue } from "bullmq";
@@ -22,7 +23,10 @@ import {
 } from "../../db/schema.js";
 import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { config } from "../../config/index.js";
-import { classifyMarketType, bucketExpiryAtOpen } from "../../utils/marketClassification.js";
+import {
+  classifyMarketType,
+  bucketExpiryAtOpen,
+} from "../../utils/marketClassification.js";
 
 const app = new Hono();
 const system = getSystemService();
@@ -51,7 +55,10 @@ app.get("/status", async (c) => {
     // Get actual wallet balance for position sizing
     // We use the real USDC.e balance, not a calculated "trading base" that subtracts P/L
     const walletBalance = settings.accountBalance;
-    
+
+    // Get simulated wallet balance (for dry run mode)
+    const simulatedWalletBalance = await system.getSimulatedWalletBalance();
+
     // Historical P/L tracking (for display only, not used in position sizing)
     const pnlResult = await db
       .select({ total: sql<string>`COALESCE(SUM(realized_pnl::numeric), 0)` })
@@ -68,7 +75,9 @@ app.get("/status", async (c) => {
         lastAt: sql<string | null>`max(${observedTrades.streamReceivedAt})`,
       })
       .from(observedTrades)
-      .where(sql`${observedTrades.streamReceivedAt} IS NOT NULL AND ${observedTrades.executedAt} >= now() - interval '24 hours'`);
+      .where(
+        sql`${observedTrades.streamReceivedAt} IS NOT NULL AND ${observedTrades.executedAt} >= now() - interval '24 hours'`,
+      );
 
     const streamLatencyStats = {
       avgMs: Number(streamLatency[0]?.avgMs ?? 0),
@@ -95,10 +104,14 @@ app.get("/status", async (c) => {
         // Position sizing uses actual wallet balance (not reduced by P/L)
         positionSizing: {
           walletBalance,
+          simulatedWalletBalance, // Dry run: tracks actual cash flow through trades
           totalRealizedPnl, // Historical P/L (for display)
           tradePercent: settings.tradePercent,
           maxMarketPercent: settings.maxMarketPercent,
-          tradeAmount: Math.max(walletBalance * (settings.tradePercent / 100), 1), // What each trade will be ($)
+          tradeAmount: Math.max(
+            walletBalance * (settings.tradePercent / 100),
+            1,
+          ), // What each trade will be ($)
           maxPerMarket: walletBalance * (settings.maxMarketPercent / 100), // Max exposure per market ($)
         },
         timestamp: new Date().toISOString(),
@@ -108,7 +121,7 @@ app.get("/status", async (c) => {
     console.error("Error fetching system status:", error);
     return c.json(
       { success: false, error: "Failed to fetch system status" },
-      500
+      500,
     );
   }
 });
@@ -123,13 +136,13 @@ app.get(
     "query",
     z.object({
       limit: z.coerce.number().min(1).max(200).default(50),
-    })
+    }),
   ),
   async (c) => {
     const { limit } = c.req.valid("query");
     const events = getTradeStreamService().getRecentTrades(limit);
     return c.json({ success: true, data: events });
-  }
+  },
 );
 
 /**
@@ -140,7 +153,7 @@ app.get(
 app.get("/pnl-by-period", async (c) => {
   try {
     const period = c.req.query("period") || "all";
-    
+
     // For "all", just use the main calculation
     if (period === "all") {
       const globalPnl = await system.calculateGlobalPnl();
@@ -154,11 +167,11 @@ app.get("/pnl-by-period", async (c) => {
         },
       });
     }
-    
+
     // Calculate the start date based on period
     const now = new Date();
     let startDate: Date;
-    
+
     switch (period) {
       case "1d":
         startDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
@@ -178,23 +191,27 @@ app.get("/pnl-by-period", async (c) => {
 
     // Import positions for the query
     const { positions } = await import("../../db/schema.js");
-    
+
     // Realized P/L: Sum from positions closed within the period
     const realizedPnlQuery = await db
       .select({ total: sql<string>`COALESCE(SUM(realized_pnl::numeric), 0)` })
       .from(positions)
-      .where(sql`${positions.closedAt} >= ${startDate.toISOString()}::timestamp`);
-    
+      .where(
+        sql`${positions.closedAt} >= ${startDate.toISOString()}::timestamp`,
+      );
+
     const realizedPnl = parseFloat(realizedPnlQuery[0]?.total || "0");
-    
+
     // Unrealized P/L: Sum from positions opened within the period that are still open
     const unrealizedPnlQuery = await db
       .select({ total: sql<string>`COALESCE(SUM(unrealized_pnl::numeric), 0)` })
       .from(positions)
-      .where(sql`${positions.isOpen} = true AND ${positions.openedAt} >= ${startDate.toISOString()}::timestamp`);
-    
+      .where(
+        sql`${positions.isOpen} = true AND ${positions.openedAt} >= ${startDate.toISOString()}::timestamp`,
+      );
+
     const unrealizedPnl = parseFloat(unrealizedPnlQuery[0]?.total || "0");
-    
+
     const totalPnl = realizedPnl + unrealizedPnl;
 
     return c.json({
@@ -210,7 +227,7 @@ app.get("/pnl-by-period", async (c) => {
     console.error("Error fetching P/L by period:", error);
     return c.json(
       { success: false, error: "Failed to fetch P/L by period" },
-      500
+      500,
     );
   }
 });
@@ -225,10 +242,7 @@ app.get("/settings", async (c) => {
     return c.json({ success: true, data: settings });
   } catch (error) {
     console.error("Error fetching settings:", error);
-    return c.json(
-      { success: false, error: "Failed to fetch settings" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to fetch settings" }, 500);
   }
 });
 
@@ -244,10 +258,17 @@ app.patch(
       const input = c.req.valid("json");
       const current = await system.getSettings();
       const effectiveDryRun = input.dryRunMode ?? current.dryRunMode;
-      if (!effectiveDryRun && input.maxMarketPercent !== undefined && input.maxMarketPercent > 100) {
+      if (
+        !effectiveDryRun &&
+        input.maxMarketPercent !== undefined &&
+        input.maxMarketPercent > 100
+      ) {
         return c.json(
-          { success: false, error: "maxMarketPercent > 100 is only allowed in dry run mode." },
-          400
+          {
+            success: false,
+            error: "maxMarketPercent > 100 is only allowed in dry run mode.",
+          },
+          400,
         );
       }
       await system.updateSettings(input, "api");
@@ -258,10 +279,10 @@ app.patch(
       console.error("Error updating settings:", error);
       return c.json(
         { success: false, error: "Failed to update settings" },
-        500
+        500,
       );
     }
-  }
+  },
 );
 
 /**
@@ -284,8 +305,12 @@ app.get("/data-coverage", async (c) => {
     const executedOverall = await db
       .select({
         count: sql<number>`count(*)`,
-        firstAt: sql<string | null>`min(coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}))`,
-        lastAt: sql<string | null>`max(coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}))`,
+        firstAt: sql<
+          string | null
+        >`min(coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}))`,
+        lastAt: sql<
+          string | null
+        >`max(coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}))`,
       })
       .from(executedTrades);
 
@@ -307,7 +332,10 @@ app.get("/data-coverage", async (c) => {
         lastAt: sql<string | null>`max(${observedTrades.executedAt})`,
       })
       .from(watchedAddresses)
-      .leftJoin(observedTrades, eq(observedTrades.watchedAddressId, watchedAddresses.id))
+      .leftJoin(
+        observedTrades,
+        eq(observedTrades.watchedAddressId, watchedAddresses.id),
+      )
       .groupBy(watchedAddresses.id)
       .orderBy(desc(sql`count(${observedTrades.id})`));
 
@@ -317,11 +345,18 @@ app.get("/data-coverage", async (c) => {
         label: watchedAddresses.label,
         address: watchedAddresses.address,
         count: sql<number>`count(${executedTrades.id})`,
-        firstAt: sql<string | null>`min(coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}))`,
-        lastAt: sql<string | null>`max(coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}))`,
+        firstAt: sql<
+          string | null
+        >`min(coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}))`,
+        lastAt: sql<
+          string | null
+        >`max(coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}))`,
       })
       .from(watchedAddresses)
-      .leftJoin(executedTrades, eq(executedTrades.watchedAddressId, watchedAddresses.id))
+      .leftJoin(
+        executedTrades,
+        eq(executedTrades.watchedAddressId, watchedAddresses.id),
+      )
       .groupBy(watchedAddresses.id)
       .orderBy(desc(sql`count(${executedTrades.id})`));
 
@@ -340,19 +375,28 @@ app.get("/data-coverage", async (c) => {
           count: Number(observedOverall[0]?.count || 0),
           firstAt: observedOverall[0]?.firstAt ?? null,
           lastAt: observedOverall[0]?.lastAt ?? null,
-          coverageHours: hoursBetween(observedOverall[0]?.firstAt ?? null, observedOverall[0]?.lastAt ?? null),
+          coverageHours: hoursBetween(
+            observedOverall[0]?.firstAt ?? null,
+            observedOverall[0]?.lastAt ?? null,
+          ),
         },
         executed: {
           count: Number(executedOverall[0]?.count || 0),
           firstAt: executedOverall[0]?.firstAt ?? null,
           lastAt: executedOverall[0]?.lastAt ?? null,
-          coverageHours: hoursBetween(executedOverall[0]?.firstAt ?? null, executedOverall[0]?.lastAt ?? null),
+          coverageHours: hoursBetween(
+            executedOverall[0]?.firstAt ?? null,
+            executedOverall[0]?.lastAt ?? null,
+          ),
         },
         skipped: {
           count: Number(skippedOverall[0]?.count || 0),
           firstAt: skippedOverall[0]?.firstAt ?? null,
           lastAt: skippedOverall[0]?.lastAt ?? null,
-          coverageHours: hoursBetween(skippedOverall[0]?.firstAt ?? null, skippedOverall[0]?.lastAt ?? null),
+          coverageHours: hoursBetween(
+            skippedOverall[0]?.firstAt ?? null,
+            skippedOverall[0]?.lastAt ?? null,
+          ),
         },
         perAddress: {
           observed: perAddressObserved.map((r) => ({
@@ -381,7 +425,7 @@ app.get("/data-coverage", async (c) => {
     console.error("Error fetching data coverage:", error);
     return c.json(
       { success: false, error: "Failed to fetch data coverage" },
-      500
+      500,
     );
   }
 });
@@ -393,7 +437,9 @@ app.get("/data-coverage", async (c) => {
 app.get("/analytics/execution-quality", async (c) => {
   try {
     const days = Number(c.req.query("days") || "7");
-    const since = new Date(Date.now() - Math.max(1, days) * 24 * 60 * 60 * 1000);
+    const since = new Date(
+      Date.now() - Math.max(1, days) * 24 * 60 * 60 * 1000,
+    );
 
     const rows = await db
       .select({
@@ -405,7 +451,9 @@ app.get("/analytics/execution-quality", async (c) => {
         createdAt: executedTrades.createdAt,
       })
       .from(executedTrades)
-      .where(sql`coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}) >= ${since.toISOString()}::timestamp`);
+      .where(
+        sql`coalesce(${executedTrades.executedAt}, ${executedTrades.createdAt}) >= ${since.toISOString()}::timestamp`,
+      );
 
     const samples = rows
       .filter((r) => r.side === "SELL" || r.side === "REDEEM")
@@ -437,12 +485,16 @@ app.get("/analytics/execution-quality", async (c) => {
       return num / den;
     };
 
-    const pnlAll = samples.map((s) => s.pnl!) ;
+    const pnlAll = samples.map((s) => s.pnl!);
     const wins = pnlAll.filter((p) => p > 0).length;
     const losses = pnlAll.filter((p) => p < 0).length;
 
-    const latPairs = samples.filter((s) => s.lat != null && Number.isFinite(s.lat)).map((s) => ({ x: s.lat!, y: s.pnl! }));
-    const slipPairs = samples.filter((s) => s.slip != null && Number.isFinite(s.slip)).map((s) => ({ x: s.slip!, y: s.pnl! }));
+    const latPairs = samples
+      .filter((s) => s.lat != null && Number.isFinite(s.lat))
+      .map((s) => ({ x: s.lat!, y: s.pnl! }));
+    const slipPairs = samples
+      .filter((s) => s.slip != null && Number.isFinite(s.slip))
+      .map((s) => ({ x: s.slip!, y: s.pnl! }));
 
     return c.json({
       success: true,
@@ -451,23 +503,41 @@ app.get("/analytics/execution-quality", async (c) => {
         tradesConsidered: samples.length,
         wins,
         losses,
-        avgRealizedPnl: pnlAll.length ? pnlAll.reduce((a, b) => a + b, 0) / pnlAll.length : 0,
+        avgRealizedPnl: pnlAll.length
+          ? pnlAll.reduce((a, b) => a + b, 0) / pnlAll.length
+          : 0,
         latency: {
           samples: latPairs.length,
-          pearsonCorr: pearson(latPairs.map((p) => p.x), latPairs.map((p) => p.y)),
-          avgMs: latPairs.length ? latPairs.reduce((a, b) => a + b.x, 0) / latPairs.length : null,
+          pearsonCorr: pearson(
+            latPairs.map((p) => p.x),
+            latPairs.map((p) => p.y),
+          ),
+          avgMs: latPairs.length
+            ? latPairs.reduce((a, b) => a + b.x, 0) / latPairs.length
+            : null,
         },
         slippage: {
           samples: slipPairs.length,
-          pearsonCorr: pearson(slipPairs.map((p) => p.x), slipPairs.map((p) => p.y)),
-          avgPct: slipPairs.length ? slipPairs.reduce((a, b) => a + b.x, 0) / slipPairs.length : null,
+          pearsonCorr: pearson(
+            slipPairs.map((p) => p.x),
+            slipPairs.map((p) => p.y),
+          ),
+          avgPct: slipPairs.length
+            ? slipPairs.reduce((a, b) => a + b.x, 0) / slipPairs.length
+            : null,
         },
         timestamp: new Date().toISOString(),
       },
     });
   } catch (error) {
     console.error("Error computing execution-quality analytics:", error);
-    return c.json({ success: false, error: "Failed to compute execution-quality analytics" }, 500);
+    return c.json(
+      {
+        success: false,
+        error: "Failed to compute execution-quality analytics",
+      },
+      500,
+    );
   }
 });
 
@@ -478,37 +548,67 @@ app.get("/analytics/execution-quality", async (c) => {
 app.get("/analytics/market-breakdown", async (c) => {
   try {
     const days = Number(c.req.query("days") || "7");
-    const since = new Date(Date.now() - Math.max(1, days) * 24 * 60 * 60 * 1000);
+    const since = new Date(
+      Date.now() - Math.max(1, days) * 24 * 60 * 60 * 1000,
+    );
     const maxMarkets = Number(c.req.query("maxMarkets") || "60");
 
     const pos = await db
       .select()
       .from(positions)
-      .where(sql`coalesce(${positions.updatedAt}, ${positions.openedAt}) >= ${since.toISOString()}::timestamp`);
+      .where(
+        sql`coalesce(${positions.updatedAt}, ${positions.openedAt}) >= ${since.toISOString()}::timestamp`,
+      );
 
     // Limit markets to avoid huge gamma fanout
-    const uniqueMarketIds = [...new Set(pos.map((p) => p.marketId))].slice(0, Math.max(1, maxMarkets));
+    const uniqueMarketIds = [...new Set(pos.map((p) => p.marketId))].slice(
+      0,
+      Math.max(1, maxMarkets),
+    );
 
     // Fetch end dates via gamma (cached in PolymarketClient)
     const endDateByMarket = new Map<string, Date | null>();
     for (const marketId of uniqueMarketIds) {
       const gm = await polymarket.getGammaMarket(marketId);
       const end = gm?.endDate ? new Date(gm.endDate) : null;
-      endDateByMarket.set(marketId, end && !Number.isNaN(end.getTime()) ? end : null);
+      endDateByMarket.set(
+        marketId,
+        end && !Number.isNaN(end.getTime()) ? end : null,
+      );
     }
 
     const agg = new Map<
       string,
-      { marketType: string; expiryBucket: string; realized: number; unrealized: number; cost: number; count: number }
+      {
+        marketType: string;
+        expiryBucket: string;
+        realized: number;
+        unrealized: number;
+        cost: number;
+        count: number;
+      }
     >();
 
     for (const p of pos) {
-      const marketType = classifyMarketType({ marketQuestion: p.marketQuestion, marketSlug: p.marketSlug });
+      const marketType = classifyMarketType({
+        marketQuestion: p.marketQuestion,
+        marketSlug: p.marketSlug,
+      });
       const endDate = endDateByMarket.get(p.marketId) ?? null;
-      const expiryBucket = bucketExpiryAtOpen({ openedAt: new Date(p.openedAt), endDate });
+      const expiryBucket = bucketExpiryAtOpen({
+        openedAt: new Date(p.openedAt),
+        endDate,
+      });
       const key = `${marketType}:${expiryBucket}`;
 
-      const cur = agg.get(key) || { marketType, expiryBucket, realized: 0, unrealized: 0, cost: 0, count: 0 };
+      const cur = agg.get(key) || {
+        marketType,
+        expiryBucket,
+        realized: 0,
+        unrealized: 0,
+        cost: 0,
+        count: 0,
+      };
       cur.realized += Number(p.realizedPnl || 0);
       cur.unrealized += Number(p.unrealizedPnl || 0);
       cur.cost += Number(p.totalCost || 0);
@@ -516,7 +616,9 @@ app.get("/analytics/market-breakdown", async (c) => {
       agg.set(key, cur);
     }
 
-    const buckets = [...agg.values()].sort((a, b) => (b.realized + b.unrealized) - (a.realized + a.unrealized));
+    const buckets = [...agg.values()].sort(
+      (a, b) => b.realized + b.unrealized - (a.realized + a.unrealized),
+    );
 
     return c.json({
       success: true,
@@ -533,13 +635,20 @@ app.get("/analytics/market-breakdown", async (c) => {
           totalCost: b.cost,
           positions: b.count,
         })),
-        note: uniqueMarketIds.length < [...new Set(pos.map((p) => p.marketId))].length ? `Truncated markets to ${uniqueMarketIds.length} for performance (use ?maxMarkets=...)` : undefined,
+        note:
+          uniqueMarketIds.length <
+          [...new Set(pos.map((p) => p.marketId))].length
+            ? `Truncated markets to ${uniqueMarketIds.length} for performance (use ?maxMarkets=...)`
+            : undefined,
         timestamp: new Date().toISOString(),
       },
     });
   } catch (error) {
     console.error("Error computing market-breakdown analytics:", error);
-    return c.json({ success: false, error: "Failed to compute market-breakdown analytics" }, 500);
+    return c.json(
+      { success: false, error: "Failed to compute market-breakdown analytics" },
+      500,
+    );
   }
 });
 
@@ -575,25 +684,37 @@ app.get("/rate-limit-report", async (c) => {
       .select({ count: sql<number>`count(*)` })
       .from(skippedTrades)
       .where(
-        and(eq(skippedTrades.reason, "TRADE_TOO_OLD"), gt(skippedTrades.createdAt, hourAgo))
+        and(
+          eq(skippedTrades.reason, "TRADE_TOO_OLD"),
+          gt(skippedTrades.createdAt, hourAgo),
+        ),
       );
 
     const rateLimited = await db
       .select({ count: sql<number>`count(*)` })
       .from(skippedTrades)
       .where(
-        and(eq(skippedTrades.reason, "RATE_LIMIT_EXCEEDED"), gt(skippedTrades.createdAt, hourAgo))
+        and(
+          eq(skippedTrades.reason, "RATE_LIMIT_EXCEEDED"),
+          gt(skippedTrades.createdAt, hourAgo),
+        ),
       );
 
     // Queue age stats computed using the DB clock (avoids app/DB timezone or clock skew issues).
     const queueStats = await db
       .select({
         oldestAt: sql<Date | string | null>`min(${executionIntents.createdAt})`,
-        oldestAtText: sql<string | null>`min(${executionIntents.createdAt})::text`,
-        oldestAgeSec: sql<number | null>`extract(epoch from (now() - min(${executionIntents.createdAt})))`,
+        oldestAtText: sql<
+          string | null
+        >`min(${executionIntents.createdAt})::text`,
+        oldestAgeSec: sql<
+          number | null
+        >`extract(epoch from (now() - min(${executionIntents.createdAt})))`,
       })
       .from(executionIntents)
-      .where(inArray(executionIntents.status, ["pending", "queued", "executing"]));
+      .where(
+        inArray(executionIntents.status, ["pending", "queued", "executing"]),
+      );
 
     const oldestAtRaw = queueStats[0]?.oldestAt ?? null;
     const oldestAt =
@@ -613,7 +734,9 @@ app.get("/rate-limit-report", async (c) => {
         count: sql<number>`count(*)`,
       })
       .from(executionIntents)
-      .where(inArray(executionIntents.status, ["pending", "queued", "executing"]))
+      .where(
+        inArray(executionIntents.status, ["pending", "queued", "executing"]),
+      )
       .groupBy(executionIntents.status);
 
     const queueCountsBySide = await db
@@ -622,16 +745,22 @@ app.get("/rate-limit-report", async (c) => {
         count: sql<number>`count(*)`,
       })
       .from(executionIntents)
-      .where(inArray(executionIntents.status, ["pending", "queued", "executing"]))
+      .where(
+        inArray(executionIntents.status, ["pending", "queued", "executing"]),
+      )
       .groupBy(executionIntents.side);
 
     const oldestAgeBySide = await db
       .select({
         side: executionIntents.side,
-        oldestAgeSec: sql<number | null>`extract(epoch from (now() - min(${executionIntents.createdAt})))`,
+        oldestAgeSec: sql<
+          number | null
+        >`extract(epoch from (now() - min(${executionIntents.createdAt})))`,
       })
       .from(executionIntents)
-      .where(inArray(executionIntents.status, ["pending", "queued", "executing"]))
+      .where(
+        inArray(executionIntents.status, ["pending", "queued", "executing"]),
+      )
       .groupBy(executionIntents.side);
 
     return c.json({
@@ -651,17 +780,29 @@ app.get("/rate-limit-report", async (c) => {
         queue: {
           oldestIntentCreatedAt: oldestAt ? oldestAt.toISOString() : null,
           oldestIntentCreatedAtDbText: oldestAtText,
-          oldestIntentAgeSec: oldestAgeSec == null ? null : Math.max(0, Number(oldestAgeSec)),
-          countsByStatus: queueCountsByStatus.reduce<Record<string, number>>((acc, row) => {
-            acc[String(row.status)] = Number(row.count || 0);
-            return acc;
-          }, {}),
-          countsBySide: queueCountsBySide.reduce<Record<string, number>>((acc, row) => {
-            acc[String(row.side)] = Number(row.count || 0);
-            return acc;
-          }, {}),
-          oldestAgeSecBySide: oldestAgeBySide.reduce<Record<string, number | null>>((acc, row) => {
-            acc[String(row.side)] = row.oldestAgeSec == null ? null : Math.max(0, Number(row.oldestAgeSec));
+          oldestIntentAgeSec:
+            oldestAgeSec == null ? null : Math.max(0, Number(oldestAgeSec)),
+          countsByStatus: queueCountsByStatus.reduce<Record<string, number>>(
+            (acc, row) => {
+              acc[String(row.status)] = Number(row.count || 0);
+              return acc;
+            },
+            {},
+          ),
+          countsBySide: queueCountsBySide.reduce<Record<string, number>>(
+            (acc, row) => {
+              acc[String(row.side)] = Number(row.count || 0);
+              return acc;
+            },
+            {},
+          ),
+          oldestAgeSecBySide: oldestAgeBySide.reduce<
+            Record<string, number | null>
+          >((acc, row) => {
+            acc[String(row.side)] =
+              row.oldestAgeSec == null
+                ? null
+                : Math.max(0, Number(row.oldestAgeSec));
             return acc;
           }, {}),
         },
@@ -675,10 +816,20 @@ app.get("/rate-limit-report", async (c) => {
         error instanceof Error
           ? { message: error.message, stack: error.stack }
           : { message: String(error) };
-      return c.json({ success: false, error: "Failed to fetch rate-limit report", debug: err }, 500);
+      return c.json(
+        {
+          success: false,
+          error: "Failed to fetch rate-limit report",
+          debug: err,
+        },
+        500,
+      );
     }
 
-    return c.json({ success: false, error: "Failed to fetch rate-limit report" }, 500);
+    return c.json(
+      { success: false, error: "Failed to fetch rate-limit report" },
+      500,
+    );
   }
 });
 
@@ -697,7 +848,10 @@ app.post("/reset-trading-base-pnl", async (c) => {
 
     // Set the offset to current total P/L
     // This makes adjustedPnl = totalRealizedPnl - offset = 0
-    await system.updateSettings({ tradingBasePnlOffset: totalRealizedPnl }, "api");
+    await system.updateSettings(
+      { tradingBasePnlOffset: totalRealizedPnl },
+      "api",
+    );
 
     const settings = await system.getSettings();
 
@@ -714,7 +868,7 @@ app.post("/reset-trading-base-pnl", async (c) => {
     console.error("Error resetting Trading Base P/L:", error);
     return c.json(
       { success: false, error: "Failed to reset Trading Base P/L" },
-      500
+      500,
     );
   }
 });
@@ -735,7 +889,7 @@ app.post("/kill-switch/activate", async (c) => {
     console.error("Error activating kill switch:", error);
     return c.json(
       { success: false, error: "Failed to activate kill switch" },
-      500
+      500,
     );
   }
 });
@@ -756,7 +910,7 @@ app.post("/kill-switch/deactivate", async (c) => {
     console.error("Error deactivating kill switch:", error);
     return c.json(
       { success: false, error: "Failed to deactivate kill switch" },
-      500
+      500,
     );
   }
 });
@@ -773,7 +927,7 @@ app.get(
       page: z.coerce.number().min(1).default(1),
       limit: z.coerce.number().min(1).max(100).default(20),
       unresolvedOnly: z.coerce.boolean().optional().default(false),
-    })
+    }),
   ),
   async (c) => {
     try {
@@ -806,12 +960,9 @@ app.get(
       });
     } catch (error) {
       console.error("Error fetching errors:", error);
-      return c.json(
-        { success: false, error: "Failed to fetch errors" },
-        500
-      );
+      return c.json({ success: false, error: "Failed to fetch errors" }, 500);
     }
-  }
+  },
 );
 
 /**
@@ -844,10 +995,10 @@ app.post("/errors/:id/resolve", async (c) => {
 app.delete("/errors", async (c) => {
   try {
     const result = await db.delete(systemErrors);
-    
-    return c.json({ 
-      success: true, 
-      message: "All errors cleared"
+
+    return c.json({
+      success: true,
+      message: "All errors cleared",
     });
   } catch (error) {
     console.error("Error clearing errors:", error);
@@ -862,25 +1013,30 @@ app.delete("/errors", async (c) => {
 app.delete("/failed-jobs", async (c) => {
   try {
     const { Queue } = await import("bullmq");
-    
-    const queue = new Queue("execution", { connection: { url: config.redis.url } });
+
+    const queue = new Queue("execution", {
+      connection: { url: config.redis.url },
+    });
     const failedJobs = await queue.getFailed();
-    
+
     let removed = 0;
     for (const job of failedJobs) {
       await job.remove();
       removed++;
     }
-    
+
     await queue.close();
-    
-    return c.json({ 
-      success: true, 
-      message: `Cleared ${removed} failed jobs`
+
+    return c.json({
+      success: true,
+      message: `Cleared ${removed} failed jobs`,
     });
   } catch (error) {
     console.error("Error clearing failed jobs:", error);
-    return c.json({ success: false, error: "Failed to clear failed jobs" }, 500);
+    return c.json(
+      { success: false, error: "Failed to clear failed jobs" },
+      500,
+    );
   }
 });
 
@@ -894,7 +1050,7 @@ app.post(
     "json",
     z.object({
       watchedAddressId: z.string().uuid().optional(),
-    })
+    }),
   ),
   async (c) => {
     try {
@@ -909,10 +1065,10 @@ app.post(
       console.error("Error creating snapshot:", error);
       return c.json(
         { success: false, error: "Failed to create snapshot" },
-        500
+        500,
       );
     }
-  }
+  },
 );
 
 /**
@@ -921,7 +1077,7 @@ app.post(
  * Archives all trade data before clearing for historical analysis
  * Keeps watched addresses but clears their trade history
  * ONLY works in dry run mode for safety
- * 
+ *
  * Query params:
  *   - force: if "true", proceed with reset even if archiving fails
  */
@@ -933,16 +1089,22 @@ app.post("/reset", async (c) => {
     // Safety check: Only allow reset in dry run mode
     const settings = await system.getSettings();
     if (!settings.dryRunMode) {
-      return c.json({
-        success: false,
-        error: "Reset is disabled in live mode. This protects your real positions from being lost. Switch to dry run mode first if you need to reset.",
-      }, 403);
+      return c.json(
+        {
+          success: false,
+          error:
+            "Reset is disabled in live mode. This protects your real positions from being lost. Switch to dry run mode first if you need to reset.",
+        },
+        403,
+      );
     }
 
     // Snapshot current settings so reset never reverts them to defaults.
     // (We intentionally keep tradingBasePnlOffset reset to 0.)
     const settingsSnapshot = settings;
-    const resetAccountBalance = config.positionSizing.dryRunStartBalance ?? config.positionSizing.accountBalance;
+    const resetAccountBalance =
+      config.positionSizing.dryRunStartBalance ??
+      config.positionSizing.accountBalance;
 
     const watcher = getWatcherService();
     const executor = getExecutorService();
@@ -967,16 +1129,16 @@ app.post("/reset", async (c) => {
     console.log("[System] Cleared Polymarket cache");
 
     // Import tables
-    const { 
-      observedTrades, 
-      executionIntents, 
-      executedTrades, 
-      skippedTrades, 
+    const {
+      observedTrades,
+      executionIntents,
+      executedTrades,
+      skippedTrades,
       positions,
       pnlSnapshots,
       tradeArchive,
       watchedAddresses,
-      systemState
+      systemState,
     } = await import("../../db/schema.js");
 
     // =========================================================================
@@ -999,14 +1161,19 @@ app.post("/reset", async (c) => {
           },
         })
         .from(observedTrades)
-        .leftJoin(watchedAddresses, eq(observedTrades.watchedAddressId, watchedAddresses.id));
+        .leftJoin(
+          watchedAddresses,
+          eq(observedTrades.watchedAddressId, watchedAddresses.id),
+        );
 
       // Fetch all executed and skipped trades
       const allExecuted = await db.select().from(executedTrades);
       const allSkipped = await db.select().from(skippedTrades);
 
       // Create lookup maps
-      const executedMap = new Map(allExecuted.map((e) => [e.observedTradeId, e]));
+      const executedMap = new Map(
+        allExecuted.map((e) => [e.observedTradeId, e]),
+      );
       const skippedMap = new Map(allSkipped.map((s) => [s.observedTradeId, s]));
 
       // Archive each observed trade with its outcome
@@ -1028,11 +1195,17 @@ app.post("/reset", async (c) => {
           const obsPrice = parseFloat(String(obs.price));
           const execPrice = parseFloat(String(exec.executedPrice));
           const reqSize = parseFloat(String(exec.requestedSize));
-          const execSize = exec.executedSize ? parseFloat(String(exec.executedSize)) : reqSize;
+          const execSize = exec.executedSize
+            ? parseFloat(String(exec.executedSize))
+            : reqSize;
 
           priceDiffAbsolute = (execPrice - obsPrice).toFixed(8);
-          priceDiffPercent = obsPrice > 0 ? (((execPrice - obsPrice) / obsPrice) * 100).toFixed(6) : null;
-          fillRatePercent = reqSize > 0 ? ((execSize / reqSize) * 100).toFixed(6) : null;
+          priceDiffPercent =
+            obsPrice > 0
+              ? (((execPrice - obsPrice) / obsPrice) * 100).toFixed(6)
+              : null;
+          fillRatePercent =
+            reqSize > 0 ? ((execSize / reqSize) * 100).toFixed(6) : null;
         }
 
         // Determine actual mode from orderId
@@ -1098,27 +1271,47 @@ app.post("/reset", async (c) => {
           await db.insert(tradeArchive).values(batch);
         }
         archivedCount = archiveRows.length;
-        console.log(`[System] Archived ${archivedCount} trades to session ${sessionId}`);
+        console.log(
+          `[System] Archived ${archivedCount} trades to session ${sessionId}`,
+        );
       }
     } catch (archiveError) {
-      const errorMessage = archiveError instanceof Error ? archiveError.message : "Unknown archive error";
+      const errorMessage =
+        archiveError instanceof Error
+          ? archiveError.message
+          : "Unknown archive error";
       console.error("[System] Archive failed:", archiveError);
-      
+
       // If not forced, return error and ask user what to do
       if (!forceReset) {
         // Restart services before returning error
-        try { await watcher.start(); } catch { /* ignore */ }
-        try { await executor.start(); } catch { /* ignore */ }
-        
-        return c.json({
-          success: false,
-          archiveFailed: true,
-          error: `Failed to archive trade data: ${errorMessage}`,
-          tradeCount: await db.select({ count: sql<number>`count(*)` }).from(observedTrades).then(r => Number(r[0]?.count || 0)),
-          message: "Archive failed. You can either cancel the reset to manually backup your data, or force the reset to proceed without archiving (data will be lost).",
-        }, 500);
+        try {
+          await watcher.start();
+        } catch {
+          /* ignore */
+        }
+        try {
+          await executor.start();
+        } catch {
+          /* ignore */
+        }
+
+        return c.json(
+          {
+            success: false,
+            archiveFailed: true,
+            error: `Failed to archive trade data: ${errorMessage}`,
+            tradeCount: await db
+              .select({ count: sql<number>`count(*)` })
+              .from(observedTrades)
+              .then((r) => Number(r[0]?.count || 0)),
+            message:
+              "Archive failed. You can either cancel the reset to manually backup your data, or force the reset to proceed without archiving (data will be lost).",
+          },
+          500,
+        );
       }
-      
+
       // Force reset requested - continue but add warning
       warnings.push(`Archive failed (forced reset): ${errorMessage}`);
     }
@@ -1128,28 +1321,41 @@ app.post("/reset", async (c) => {
     // =========================================================================
 
     // Clear Redis queue
-    const queue = new Queue("execution", { connection: { url: config.redis.url } });
+    const queue = new Queue("execution", {
+      connection: { url: config.redis.url },
+    });
     try {
       await queue.obliterate({ force: true });
     } catch (error) {
       warnings.push("Failed to clear execution queue");
-      console.warn("[System] Reset warning: failed to clear execution queue", error);
+      console.warn(
+        "[System] Reset warning: failed to clear execution queue",
+        error,
+      );
     } finally {
       try {
         await queue.close();
       } catch (error) {
         warnings.push("Failed to close execution queue");
-        console.warn("[System] Reset warning: failed to close execution queue", error);
+        console.warn(
+          "[System] Reset warning: failed to close execution queue",
+          error,
+        );
       }
     }
 
     // Truncate trade-related tables (fallback to DELETE if TRUNCATE is not permitted)
     let usedDeleteFallback = false;
     try {
-      await db.execute(sql`TRUNCATE observed_trades, execution_intents, executed_trades, skipped_trades, positions, pnl_snapshots CASCADE`);
+      await db.execute(
+        sql`TRUNCATE observed_trades, execution_intents, executed_trades, skipped_trades, positions, pnl_snapshots CASCADE`,
+      );
     } catch (truncateError) {
       usedDeleteFallback = true;
-      console.warn("[System] TRUNCATE failed, falling back to DELETE for reset:", truncateError);
+      console.warn(
+        "[System] TRUNCATE failed, falling back to DELETE for reset:",
+        truncateError,
+      );
       await db.execute(sql`DELETE FROM executed_trades`);
       await db.execute(sql`DELETE FROM skipped_trades`);
       await db.execute(sql`DELETE FROM execution_intents`);
@@ -1158,14 +1364,18 @@ app.post("/reset", async (c) => {
       await db.execute(sql`DELETE FROM pnl_snapshots`);
     }
 
-    // Reset last observed trade IDs for all addresses
-    await db
-      .update(watchedAddresses)
-      .set({ 
-        lastObservedTradeId: null, 
-        lastObservedAt: null,
-        updatedAt: new Date() 
-      });
+    // Reset last observed trade IDs and max invested amount for all addresses
+    await db.update(watchedAddresses).set({
+      lastObservedTradeId: null,
+      lastObservedAt: null,
+      maxInvestedAmount: null,
+      updatedAt: new Date(),
+    });
+
+    // Reset simulated wallet balance to the starting balance
+    const startingBalance = config.positionSizing.dryRunStartBalance ?? config.positionSizing.accountBalance;
+    await system.setSimulatedWalletBalance(startingBalance, "reset");
+    console.log(`[System] Reset simulated wallet balance to $${startingBalance.toFixed(2)}`);
 
     // Reset Trading Base P/L offset (since positions are cleared, offset should be 0)
     const existingOffset = await db
@@ -1173,7 +1383,7 @@ app.post("/reset", async (c) => {
       .from(systemState)
       .where(eq(systemState.key, "trading_base_pnl_offset"))
       .limit(1);
-    
+
     if (existingOffset.length > 0) {
       await db
         .update(systemState)
@@ -1192,7 +1402,7 @@ app.post("/reset", async (c) => {
         killSwitchActive: true,
         globalExecutionEnabled: false,
       },
-      "reset"
+      "reset",
     );
 
     // Restart services
@@ -1209,7 +1419,9 @@ app.post("/reset", async (c) => {
       console.warn("[System] Reset warning: failed to start executor", error);
     }
 
-    console.log("[System] Reset completed - all trade data cleared and archived");
+    console.log(
+      "[System] Reset completed - all trade data cleared and archived",
+    );
 
     return c.json({
       success: true,
@@ -1221,11 +1433,9 @@ app.post("/reset", async (c) => {
     });
   } catch (error) {
     console.error("Error resetting system:", error);
-    const message = error instanceof Error ? error.message : "Failed to reset system";
-    return c.json(
-      { success: false, error: message },
-      500
-    );
+    const message =
+      error instanceof Error ? error.message : "Failed to reset system";
+    return c.json({ success: false, error: message }, 500);
   }
 });
 
@@ -1250,7 +1460,7 @@ app.post("/zero-pnl", async (c) => {
       .from(systemState)
       .where(eq(systemState.key, "trading_base_pnl_offset"))
       .limit(1);
-    
+
     if (existingOffset.length > 0) {
       await db
         .update(systemState)
@@ -1266,10 +1476,7 @@ app.post("/zero-pnl", async (c) => {
     });
   } catch (error) {
     console.error("Error zeroing P/L:", error);
-    return c.json(
-      { success: false, error: "Failed to zero P/L" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to zero P/L" }, 500);
   }
 });
 
@@ -1281,7 +1488,7 @@ app.post("/update-prices", async (c) => {
   try {
     const redeemer = getRedeemerService();
     const result = await redeemer.updateOpenPositionPrices();
-    
+
     return c.json({
       success: true,
       message: `Updated ${result.updated} positions, ${result.errors} errors`,
@@ -1289,10 +1496,7 @@ app.post("/update-prices", async (c) => {
     });
   } catch (error) {
     console.error("Error updating prices:", error);
-    return c.json(
-      { success: false, error: "Failed to update prices" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to update prices" }, 500);
   }
 });
 
@@ -1304,19 +1508,20 @@ app.post("/cancel-stale-orders", async (c) => {
   try {
     const executor = getExecutorService();
     const result = await executor.cancelStaleOrders();
-    
+
     return c.json({
       success: true,
-      message: result.cancelled > 0 
-        ? `Cancelled ${result.cancelled} stale orders`
-        : "No stale orders to cancel",
+      message:
+        result.cancelled > 0
+          ? `Cancelled ${result.cancelled} stale orders`
+          : "No stale orders to cancel",
       data: result,
     });
   } catch (error) {
     console.error("Error cancelling stale orders:", error);
     return c.json(
       { success: false, error: "Failed to cancel stale orders" },
-      500
+      500,
     );
   }
 });
@@ -1339,7 +1544,7 @@ app.post("/redeem-check", async (c) => {
     console.error("Error checking for redeemable positions:", error);
     return c.json(
       { success: false, error: "Failed to check for redeemable positions" },
-      500
+      500,
     );
   }
 });
@@ -1350,7 +1555,8 @@ app.post("/redeem-check", async (c) => {
  */
 app.get("/reconcile", async (c) => {
   try {
-    const { getReconciliationService } = await import("../../services/reconciliation.js");
+    const { getReconciliationService } =
+      await import("../../services/reconciliation.js");
     const reconciler = getReconciliationService();
     const result = await reconciler.reconcile();
 
@@ -1362,7 +1568,7 @@ app.get("/reconcile", async (c) => {
     console.error("Error running reconciliation:", error);
     return c.json(
       { success: false, error: "Failed to run reconciliation" },
-      500
+      500,
     );
   }
 });
@@ -1373,12 +1579,13 @@ app.get("/reconcile", async (c) => {
  */
 app.post("/reconcile/fix", async (c) => {
   try {
-    const { getReconciliationService } = await import("../../services/reconciliation.js");
+    const { getReconciliationService } =
+      await import("../../services/reconciliation.js");
     const reconciler = getReconciliationService();
-    
+
     // First run reconciliation
     const reconcileResult = await reconciler.reconcile();
-    
+
     // Then fix issues
     const fixResult = await reconciler.autoFix(reconcileResult);
 
@@ -1394,7 +1601,7 @@ app.post("/reconcile/fix", async (c) => {
     console.error("Error fixing reconciliation:", error);
     return c.json(
       { success: false, error: "Failed to fix reconciliation" },
-      500
+      500,
     );
   }
 });
@@ -1407,10 +1614,12 @@ app.get("/failed-jobs", async (c) => {
   try {
     const { Queue } = await import("bullmq");
     const { config } = await import("../../config/index.js");
-    
-    const queue = new Queue("execution", { connection: { url: config.redis.url } });
+
+    const queue = new Queue("execution", {
+      connection: { url: config.redis.url },
+    });
     const failedJobs = await queue.getFailed(0, 50); // Get up to 50 failed jobs
-    
+
     const jobs = await Promise.all(
       failedJobs.map(async (job) => ({
         id: job.id,
@@ -1421,11 +1630,11 @@ app.get("/failed-jobs", async (c) => {
         attemptsMade: job.attemptsMade,
         timestamp: job.timestamp,
         finishedOn: job.finishedOn,
-      }))
+      })),
     );
-    
+
     await queue.close();
-    
+
     return c.json({
       success: true,
       data: jobs,
@@ -1435,7 +1644,7 @@ app.get("/failed-jobs", async (c) => {
     console.error("Error fetching failed jobs:", error);
     return c.json(
       { success: false, error: "Failed to fetch failed jobs" },
-      500
+      500,
     );
   }
 });
@@ -1449,18 +1658,20 @@ app.post("/failed-jobs/:id/retry", async (c) => {
     const id = c.req.param("id");
     const { Queue } = await import("bullmq");
     const { config } = await import("../../config/index.js");
-    
-    const queue = new Queue("execution", { connection: { url: config.redis.url } });
+
+    const queue = new Queue("execution", {
+      connection: { url: config.redis.url },
+    });
     const job = await queue.getJob(id);
-    
+
     if (!job) {
       await queue.close();
       return c.json({ success: false, error: "Job not found" }, 404);
     }
-    
+
     await job.retry();
     await queue.close();
-    
+
     return c.json({ success: true, message: "Job queued for retry" });
   } catch (error) {
     console.error("Error retrying job:", error);
@@ -1477,15 +1688,17 @@ app.delete("/failed-jobs/:id", async (c) => {
     const id = c.req.param("id");
     const { Queue } = await import("bullmq");
     const { config } = await import("../../config/index.js");
-    
-    const queue = new Queue("execution", { connection: { url: config.redis.url } });
+
+    const queue = new Queue("execution", {
+      connection: { url: config.redis.url },
+    });
     const job = await queue.getJob(id);
-    
+
     if (job) {
       await job.remove();
     }
     await queue.close();
-    
+
     return c.json({ success: true, message: "Job removed" });
   } catch (error) {
     console.error("Error removing job:", error);
@@ -1514,7 +1727,115 @@ app.get("/health", async (c) => {
         status: "unhealthy",
         error: error instanceof Error ? error.message : "Unknown error",
       },
-      503
+      503,
+    );
+  }
+});
+
+/**
+ * GET /system/realtime-stats
+ * Real-time API usage and trade activity stats
+ * This endpoint provides live data on API calls per second/minute and trade activity
+ */
+app.get("/realtime-stats", async (c) => {
+  try {
+    const polymarket = getPolymarketClient();
+    const rateLimiterStats = polymarket.getDetailedRateLimiterStatus();
+    const telemetry = polymarket.getTelemetry();
+    const tradeActivity = getTradeActivityTracker().getStats();
+    const watcherStatus = getWatcherService().getStatus();
+
+    // Calculate rates from the data
+    const read = rateLimiterStats.read;
+    const trade = rateLimiterStats.trade;
+
+    return c.json({
+      success: true,
+      data: {
+        timestamp: new Date().toISOString(),
+
+        // API Request Stats (actual measured data)
+        apiRequests: {
+          read: {
+            lastSecond: read.callsLastSecond,
+            last5Seconds: read.callsLast5Seconds,
+            last10Seconds: read.callsLast10Seconds,
+            lastMinute: read.callsLastMinute,
+            limitPerSecond: read.limitPerSecond,
+            limitPerMinute: read.limitPerMinute,
+            tokensAvailable: read.available,
+            tokensMax: read.max,
+            utilizationPct:
+              read.limitPerMinute > 0
+                ? Math.round((read.callsLastMinute / read.limitPerMinute) * 100)
+                : 0,
+          },
+          trade: {
+            lastSecond: trade.callsLastSecond,
+            last5Seconds: trade.callsLast5Seconds,
+            last10Seconds: trade.callsLast10Seconds,
+            lastMinute: trade.callsLastMinute,
+            limitPerSecond: trade.limitPerSecond,
+            limitPerMinute: trade.limitPerMinute,
+            tokensAvailable: trade.available,
+            tokensMax: trade.max,
+            utilizationPct:
+              trade.limitPerMinute > 0
+                ? Math.round(
+                    (trade.callsLastMinute / trade.limitPerMinute) * 100,
+                  )
+                : 0,
+          },
+        },
+
+        // Trade Activity Stats (actual measured data)
+        tradeActivity: {
+          observed: {
+            lastSecond: tradeActivity.observed.lastSecond,
+            last10Seconds: tradeActivity.observed.last10Seconds,
+            lastMinute: tradeActivity.observed.lastMinute,
+            last5Minutes: tradeActivity.observed.last5Minutes,
+          },
+          executed: {
+            lastSecond: tradeActivity.executed.lastSecond,
+            last10Seconds: tradeActivity.executed.last10Seconds,
+            lastMinute: tradeActivity.executed.lastMinute,
+            last5Minutes: tradeActivity.executed.last5Minutes,
+          },
+          skipped: {
+            lastSecond: tradeActivity.skipped.lastSecond,
+            last10Seconds: tradeActivity.skipped.last10Seconds,
+            lastMinute: tradeActivity.skipped.lastMinute,
+            last5Minutes: tradeActivity.skipped.last5Minutes,
+          },
+        },
+
+        // Telemetry (cumulative since startup)
+        telemetry: {
+          uptimeSeconds: telemetry.uptimeSec,
+          totalReadRequests: telemetry.read.count,
+          totalTradeRequests: telemetry.trade.count,
+          rateLimitedRead: telemetry.read.rateLimited,
+          rateLimitedTrade: telemetry.trade.rateLimited,
+          lastReadLatencyMs: telemetry.read.lastLatencyMs,
+          lastTradeLatencyMs: telemetry.trade.lastLatencyMs,
+          last429: telemetry.last429,
+        },
+
+        // Watcher Status
+        watcher: {
+          isRunning: watcherStatus.isRunning,
+          activeWallets: watcherStatus.activeAddresses,
+          startedAt: watcherStatus.startedAt,
+          uptimeMs: watcherStatus.uptimeMs,
+        },
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching realtime stats:", error);
+    return c.json(
+      { success: false, error: "Failed to fetch realtime stats" },
+      500,
     );
   }
 });
@@ -1539,16 +1860,16 @@ app.get("/test-api-credentials", async (c) => {
           message: "API credentials not configured in .env file",
           required: [
             "POLYMARKET_API_KEY",
-            "POLYMARKET_API_SECRET", 
-            "POLYMARKET_API_PASSPHRASE"
-          ]
-        }
+            "POLYMARKET_API_SECRET",
+            "POLYMARKET_API_PASSPHRASE",
+          ],
+        },
       });
     }
 
     // Try to get API key info from Polymarket
     const client = polymarket;
-    
+
     // Test read access by fetching a simple endpoint
     let readAccess = false;
     let tradeAccess = false;
@@ -1561,7 +1882,10 @@ app.get("/test-api-credentials", async (c) => {
       readAccess = true;
     } catch (error: any) {
       // If error is NOT auth-related, read access works
-      if (!error.message?.includes("401") && !error.message?.includes("Unauthorized")) {
+      if (
+        !error.message?.includes("401") &&
+        !error.message?.includes("Unauthorized")
+      ) {
         readAccess = true;
       } else {
         errorMessage = error.message;
@@ -1583,17 +1907,20 @@ app.get("/test-api-credentials", async (c) => {
         tradeAccess,
         errorMessage,
         dryRunMode: config.safety.dryRun,
-        message: readAccess 
+        message: readAccess
           ? "✅ API credentials appear valid! Ready for live trading."
-          : "❌ API credentials may be invalid. Check your .env file."
-      }
+          : "❌ API credentials may be invalid. Check your .env file.",
+      },
     });
   } catch (error) {
     console.error("Error testing API credentials:", error);
-    return c.json({
-      success: false,
-      error: error instanceof Error ? error.message : "Unknown error"
-    }, 500);
+    return c.json(
+      {
+        success: false,
+        error: error instanceof Error ? error.message : "Unknown error",
+      },
+      500,
+    );
   }
 });
 
@@ -1606,45 +1933,49 @@ app.post("/derive-api-keys", async (c) => {
   try {
     const { ClobClient } = await import("@polymarket/clob-client");
     const { Wallet } = await import("@ethersproject/wallet");
-    
+
     if (!config.wallet.privateKey) {
-      return c.json({
-        success: false,
-        error: "EXECUTION_WALLET_PRIVATE_KEY not configured in .env"
-      }, 400);
+      return c.json(
+        {
+          success: false,
+          error: "EXECUTION_WALLET_PRIVATE_KEY not configured in .env",
+        },
+        400,
+      );
     }
-    
+
     const wallet = new Wallet(config.wallet.privateKey);
     const proxyAddress = config.wallet.proxyAddress;
-    
+
     console.log(`[System] Deriving API keys for wallet: ${wallet.address}`);
     if (proxyAddress) {
       console.log(`[System] Using proxy address: ${proxyAddress}`);
     }
-    
+
     // Create a client with proxy config if available
     // SignatureType: 0 = EOA, 1 = POLY_PROXY
     const signatureType = proxyAddress ? 1 : 0;
-    
+
     const client = new ClobClient(
       config.polymarket.apiUrl,
       137, // Polygon
       wallet,
       undefined, // No existing creds
       signatureType,
-      proxyAddress || undefined
+      proxyAddress || undefined,
     );
-    
+
     // Derive API keys - this will create or retrieve existing keys
     const creds = await client.createOrDeriveApiKey();
-    
+
     console.log(`[System] Derived API keys successfully!`);
     console.log(`[System] API Key: ${creds.key}`);
     console.log(`[System] Update your .env file with these credentials.`);
-    
+
     return c.json({
       success: true,
-      message: "API keys derived successfully! Update your .env file with these values.",
+      message:
+        "API keys derived successfully! Update your .env file with these values.",
       data: {
         walletAddress: wallet.address,
         proxyAddress: proxyAddress || "none",
@@ -1656,16 +1987,22 @@ app.post("/derive-api-keys", async (c) => {
           "1. Copy the values above",
           "2. Update your .env file with these new credentials",
           "3. Restart the backend: yarn dev",
-          "4. Try the test trade again"
-        ]
-      }
+          "4. Try the test trade again",
+        ],
+      },
     });
   } catch (error) {
     console.error("[System] Error deriving API keys:", error);
-    return c.json({
-      success: false,
-      error: error instanceof Error ? error.message : "Unknown error deriving API keys"
-    }, 500);
+    return c.json(
+      {
+        success: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unknown error deriving API keys",
+      },
+      500,
+    );
   }
 });
 
@@ -1677,47 +2014,52 @@ app.post("/update-allowance", async (c) => {
   try {
     const { ClobClient } = await import("@polymarket/clob-client");
     const { Wallet } = await import("@ethersproject/wallet");
-    
+
     if (!config.wallet.privateKey) {
-      return c.json({ success: false, error: "Private key not configured" }, 400);
+      return c.json(
+        { success: false, error: "Private key not configured" },
+        400,
+      );
     }
-    
+
     const wallet = new Wallet(config.wallet.privateKey);
-    const client = new ClobClient(
-      config.polymarket.apiUrl,
-      137,
-      wallet,
-      {
-        key: config.polymarket.apiKey!,
-        secret: config.polymarket.apiSecret!,
-        passphrase: config.polymarket.apiPassphrase!,
-      }
-    );
-    
+    const client = new ClobClient(config.polymarket.apiUrl, 137, wallet, {
+      key: config.polymarket.apiKey!,
+      secret: config.polymarket.apiSecret!,
+      passphrase: config.polymarket.apiPassphrase!,
+    });
+
     console.log("[System] Checking current USDC balance/allowance...");
-    const balanceInfo = await client.getBalanceAllowance({ asset_type: "COLLATERAL" as any });
+    const balanceInfo = await client.getBalanceAllowance({
+      asset_type: "COLLATERAL" as any,
+    });
     console.log("[System] Current balance/allowance:", balanceInfo);
-    
+
     console.log("[System] Updating USDC balance allowance...");
     await client.updateBalanceAllowance({ asset_type: "COLLATERAL" as any });
     console.log("[System] Balance allowance updated!");
-    
-    const newBalanceInfo = await client.getBalanceAllowance({ asset_type: "COLLATERAL" as any });
-    
+
+    const newBalanceInfo = await client.getBalanceAllowance({
+      asset_type: "COLLATERAL" as any,
+    });
+
     return c.json({
       success: true,
       message: "Balance allowance updated",
       data: {
         before: balanceInfo,
         after: newBalanceInfo,
-      }
+      },
     });
   } catch (error) {
     console.error("[System] Error updating allowance:", error);
-    return c.json({
-      success: false,
-      error: error instanceof Error ? error.message : "Unknown error"
-    }, 500);
+    return c.json(
+      {
+        success: false,
+        error: error instanceof Error ? error.message : "Unknown error",
+      },
+      500,
+    );
   }
 });
 
@@ -1732,104 +2074,126 @@ app.post("/approve-usdc", async (c) => {
     const { JsonRpcProvider } = await import("@ethersproject/providers");
     const { Contract } = await import("@ethersproject/contracts");
     const { MaxUint256 } = await import("@ethersproject/constants");
-    
+
     if (!config.wallet.privateKey) {
-      return c.json({ success: false, error: "Private key not configured" }, 400);
+      return c.json(
+        { success: false, error: "Private key not configured" },
+        400,
+      );
     }
-    
+
     // Connect to Polygon via Alchemy
-    const provider = new JsonRpcProvider("https://polygon-mainnet.g.alchemy.com/v2/f4wervNh19xDfQtPGuiba");
+    const provider = new JsonRpcProvider(
+      "https://polygon-mainnet.g.alchemy.com/v2/f4wervNh19xDfQtPGuiba",
+    );
     const wallet = new Wallet(config.wallet.privateKey, provider);
-    
+
     console.log(`[System] Approving USDC for wallet: ${wallet.address}`);
-    
+
     // USDC contracts on Polygon - Polymarket uses USDC.e (bridged)
     const USDC_E_ADDRESS = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174"; // USDC.e (bridged) - POLYMARKET USES THIS
     const USDC_NATIVE_ADDRESS = "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359"; // Native USDC - NOT used by Polymarket
-    
+
     // Polymarket CTF Exchange contract (main one from allowances)
     const CTF_EXCHANGE = "0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E";
-    
+
     // Additional Polymarket contracts that may need approval
     const NEG_RISK_CTF_EXCHANGE = "0xC5d563A36AE78145C45a50134d48A1215220f80a";
     const NEG_RISK_ADAPTER = "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296";
-    
+
     // ERC20 ABI for approve function
     const ERC20_ABI = [
       "function approve(address spender, uint256 amount) returns (bool)",
       "function allowance(address owner, address spender) view returns (uint256)",
       "function balanceOf(address account) view returns (uint256)",
       "function decimals() view returns (uint8)",
-      "function symbol() view returns (string)"
+      "function symbol() view returns (string)",
     ];
-    
+
     const usdcE = new Contract(USDC_E_ADDRESS, ERC20_ABI, wallet);
     const usdcNative = new Contract(USDC_NATIVE_ADDRESS, ERC20_ABI, wallet);
-    
+
     // Check balances of both USDC types
     const [balanceE, balanceNative] = await Promise.all([
       usdcE.balanceOf(wallet.address),
-      usdcNative.balanceOf(wallet.address)
+      usdcNative.balanceOf(wallet.address),
     ]);
-    
+
     const decimals = 6; // Both USDC types have 6 decimals
-    const balanceEFormatted = parseFloat(balanceE.toString()) / Math.pow(10, decimals);
-    const balanceNativeFormatted = parseFloat(balanceNative.toString()) / Math.pow(10, decimals);
-    
-    console.log(`[System] USDC.e Balance: ${balanceEFormatted} USDC.e (Polymarket uses this)`);
-    console.log(`[System] Native USDC Balance: ${balanceNativeFormatted} USDC (NOT used by Polymarket)`);
-    
+    const balanceEFormatted =
+      parseFloat(balanceE.toString()) / Math.pow(10, decimals);
+    const balanceNativeFormatted =
+      parseFloat(balanceNative.toString()) / Math.pow(10, decimals);
+
+    console.log(
+      `[System] USDC.e Balance: ${balanceEFormatted} USDC.e (Polymarket uses this)`,
+    );
+    console.log(
+      `[System] Native USDC Balance: ${balanceNativeFormatted} USDC (NOT used by Polymarket)`,
+    );
+
     if (balanceE.eq(0)) {
       const message = balanceNative.gt(0)
         ? `You have ${balanceNativeFormatted} Native USDC, but Polymarket requires USDC.e (bridged). You need to swap Native USDC to USDC.e on a DEX like Uniswap/QuickSwap.`
         : "No USDC.e balance in wallet. Please deposit USDC.e (bridged USDC) on Polygon first.";
-      
-      return c.json({
-        success: false,
-        error: message,
-        data: { 
-          walletAddress: wallet.address, 
-          usdcE: balanceEFormatted,
-          usdcNative: balanceNativeFormatted,
-          note: "Polymarket requires USDC.e (0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174), not Native USDC"
-        }
-      }, 400);
+
+      return c.json(
+        {
+          success: false,
+          error: message,
+          data: {
+            walletAddress: wallet.address,
+            usdcE: balanceEFormatted,
+            usdcNative: balanceNativeFormatted,
+            note: "Polymarket requires USDC.e (0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174), not Native USDC",
+          },
+        },
+        400,
+      );
     }
-    
+
     const balance = balanceE;
     const balanceFormatted = balanceEFormatted;
     const usdc = usdcE;
-    
+
     const results: any[] = [];
     const contractsToApprove = [
       { name: "CTF Exchange", address: CTF_EXCHANGE },
       { name: "Neg Risk CTF Exchange", address: NEG_RISK_CTF_EXCHANGE },
       { name: "Neg Risk Adapter", address: NEG_RISK_ADAPTER },
     ];
-    
+
     for (const contract of contractsToApprove) {
       console.log(`[System] Checking allowance for ${contract.name}...`);
-      const currentAllowance = await usdc.allowance(wallet.address, contract.address);
-      
+      const currentAllowance = await usdc.allowance(
+        wallet.address,
+        contract.address,
+      );
+
       if (currentAllowance.gt(0)) {
         console.log(`[System] ${contract.name} already approved`);
         results.push({
           contract: contract.name,
           address: contract.address,
           status: "already_approved",
-          allowance: currentAllowance.toString()
+          allowance: currentAllowance.toString(),
         });
       } else {
         console.log(`[System] Approving ${contract.name}...`);
         // Get current gas prices and add buffer
         const feeData = await provider.getFeeData();
-        const baseFee = feeData.lastBaseFeePerGas || feeData.gasPrice || BigInt("50000000000");
+        const baseFee =
+          feeData.lastBaseFeePerGas ||
+          feeData.gasPrice ||
+          BigInt("50000000000");
         // maxFeePerGas = baseFee * 2 + tip
         const tip = BigInt("35000000000"); // 35 gwei tip
         const maxFee = BigInt(baseFee.toString()) * BigInt(2) + tip;
-        
-        console.log(`[System] Gas: baseFee=${baseFee.toString()}, tip=${tip.toString()}, maxFee=${maxFee.toString()}`);
-        
+
+        console.log(
+          `[System] Gas: baseFee=${baseFee.toString()}, tip=${tip.toString()}, maxFee=${maxFee.toString()}`,
+        );
+
         const tx = await usdc.approve(contract.address, MaxUint256, {
           maxPriorityFeePerGas: tip.toString(),
           maxFeePerGas: maxFee.toString(),
@@ -1837,33 +2201,38 @@ app.post("/approve-usdc", async (c) => {
         });
         console.log(`[System] Approval tx sent: ${tx.hash}`);
         const receipt = await tx.wait();
-        console.log(`[System] Approval confirmed in block ${receipt.blockNumber}`);
-        
+        console.log(
+          `[System] Approval confirmed in block ${receipt.blockNumber}`,
+        );
+
         results.push({
           contract: contract.name,
           address: contract.address,
           status: "approved",
           txHash: tx.hash,
-          blockNumber: receipt.blockNumber
+          blockNumber: receipt.blockNumber,
         });
       }
     }
-    
+
     return c.json({
       success: true,
       message: "USDC approvals complete! You can now trade.",
       data: {
         walletAddress: wallet.address,
         usdcBalance: balanceFormatted,
-        approvals: results
-      }
+        approvals: results,
+      },
     });
   } catch (error) {
     console.error("[System] Error approving USDC:", error);
-    return c.json({
-      success: false,
-      error: error instanceof Error ? error.message : "Unknown error"
-    }, 500);
+    return c.json(
+      {
+        success: false,
+        error: error instanceof Error ? error.message : "Unknown error",
+      },
+      500,
+    );
   }
 });
 
@@ -1879,49 +2248,67 @@ app.post("/test-trade", async (c) => {
 
     // Validate inputs
     if (!tokenId || !side || !amount) {
-      return c.json({
-        success: false,
-        error: "Missing required fields: tokenId, side, amount"
-      }, 400);
+      return c.json(
+        {
+          success: false,
+          error: "Missing required fields: tokenId, side, amount",
+        },
+        400,
+      );
     }
 
     if (side !== "BUY" && side !== "SELL") {
-      return c.json({
-        success: false,
-        error: "Side must be BUY or SELL"
-      }, 400);
+      return c.json(
+        {
+          success: false,
+          error: "Side must be BUY or SELL",
+        },
+        400,
+      );
     }
 
     const amountNum = parseFloat(amount);
     if (isNaN(amountNum) || amountNum <= 0 || amountNum > 10) {
-      return c.json({
-        success: false,
-        error: "Amount must be between 0 and $10 (safety limit for testing)"
-      }, 400);
+      return c.json(
+        {
+          success: false,
+          error: "Amount must be between 0 and $10 (safety limit for testing)",
+        },
+        400,
+      );
     }
 
     // Check if we're in dry run mode
     const settings = await system.getSettings();
     if (settings.dryRunMode) {
-      return c.json({
-        success: false,
-        error: "Cannot execute test trade in dry run mode. Set dryRunMode to false first."
-      }, 400);
+      return c.json(
+        {
+          success: false,
+          error:
+            "Cannot execute test trade in dry run mode. Set dryRunMode to false first.",
+        },
+        400,
+      );
     }
 
     // Get current price for the token
     const priceStr = await polymarket.getPrice(tokenId);
     if (!priceStr) {
-      return c.json({
-        success: false,
-        error: "Could not fetch price for token. Is the tokenId valid?"
-      }, 400);
+      return c.json(
+        {
+          success: false,
+          error: "Could not fetch price for token. Is the tokenId valid?",
+        },
+        400,
+      );
     }
 
     const price = parseFloat(priceStr);
     const size = amountNum / price; // Calculate size based on amount
 
-    console.log(`[TestTrade] Executing ${side} for $${amountNum} (${size.toFixed(4)} shares @ $${price.toFixed(4)})`);
+    console.log(
+      `[TestTrade] Executing ${side} for $${amountNum} (${size.toFixed(4)} shares @ $${price.toFixed(4)})`,
+    );
 
     // Execute the trade using placeOrder
     const result = await polymarket.placeOrder({
@@ -1943,14 +2330,17 @@ app.post("/test-trade", async (c) => {
         price,
         size: size.toFixed(6),
         result,
-      }
+      },
     });
   } catch (error) {
     console.error("Error executing test trade:", error);
-    return c.json({
-      success: false,
-      error: error instanceof Error ? error.message : "Unknown error"
-    }, 500);
+    return c.json(
+      {
+        success: false,
+        error: error instanceof Error ? error.message : "Unknown error",
+      },
+      500,
+    );
   }
 });
 
@@ -1962,25 +2352,28 @@ app.get("/active-markets", async (c) => {
   try {
     // Fetch some active markets from Polymarket
     const markets = await polymarket.getActiveMarkets(5);
-    
+
     return c.json({
       success: true,
-      data: markets.map(m => ({
+      data: markets.map((m) => ({
         question: m.question,
         slug: m.slug,
         outcomes: m.outcomes?.map((o: any) => ({
           name: o.name,
           tokenId: o.tokenId,
           price: o.price,
-        }))
-      }))
+        })),
+      })),
     });
   } catch (error) {
     console.error("Error fetching active markets:", error);
-    return c.json({
-      success: false,
-      error: "Failed to fetch active markets"
-    }, 500);
+    return c.json(
+      {
+        success: false,
+        error: "Failed to fetch active markets",
+      },
+      500,
+    );
   }
 });
 
@@ -1990,14 +2383,20 @@ app.get("/active-markets", async (c) => {
  */
 app.get("/wallet-positions", async (c) => {
   try {
-    const { getOnChainRedeemerService } = await import("../../services/onchain-redeemer.js");
+    const { getOnChainRedeemerService } =
+      await import("../../services/onchain-redeemer.js");
     const redeemer = getOnChainRedeemerService();
-    
+
     const positions = await redeemer.fetchWalletPositions();
-    const redeemable = positions.filter(p => p.redeemable && p.curPrice > 0 && p.size > 0);
-    const totalRedeemableValue = redeemable.reduce((sum, p) => sum + (p.size * p.curPrice), 0);
+    const redeemable = positions.filter(
+      (p) => p.redeemable && p.curPrice > 0 && p.size > 0,
+    );
+    const totalRedeemableValue = redeemable.reduce(
+      (sum, p) => sum + p.size * p.curPrice,
+      0,
+    );
     const usdcBalance = await redeemer.getUsdcBalance();
-    
+
     return c.json({
       success: true,
       data: {
@@ -2006,7 +2405,7 @@ app.get("/wallet-positions", async (c) => {
         totalPositions: positions.length,
         redeemableCount: redeemable.length,
         totalRedeemableValue,
-        positions: positions.map(p => ({
+        positions: positions.map((p) => ({
           title: p.title,
           outcome: p.outcome,
           size: p.size,
@@ -2016,14 +2415,20 @@ app.get("/wallet-positions", async (c) => {
           conditionId: p.conditionId,
           outcomeIndex: p.outcomeIndex,
         })),
-      }
+      },
     });
   } catch (error) {
     console.error("Error fetching wallet positions:", error);
-    return c.json({
-      success: false,
-      error: error instanceof Error ? error.message : "Failed to fetch wallet positions"
-    }, 500);
+    return c.json(
+      {
+        success: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Failed to fetch wallet positions",
+      },
+      500,
+    );
   }
 });
 
@@ -2033,35 +2438,39 @@ app.get("/wallet-positions", async (c) => {
  */
 app.post("/redeem-onchain", async (c) => {
   try {
-    const { getOnChainRedeemerService } = await import("../../services/onchain-redeemer.js");
+    const { getOnChainRedeemerService } =
+      await import("../../services/onchain-redeemer.js");
     const redeemer = getOnChainRedeemerService();
-    
+
     // Check for dry run mode
     const settings = await system.getSettings();
     if (settings.dryRunMode) {
       // In dry run, just report what would be redeemed
       const redeemable = await redeemer.getRedeemablePositions();
-      const totalValue = redeemable.reduce((sum, p) => sum + (p.size * p.curPrice), 0);
-      
+      const totalValue = redeemable.reduce(
+        (sum, p) => sum + p.size * p.curPrice,
+        0,
+      );
+
       return c.json({
         success: true,
         dryRun: true,
         message: `DRY RUN: Would redeem ${redeemable.length} positions worth ~$${totalValue.toFixed(2)}`,
         data: {
-          positions: redeemable.map(p => ({
+          positions: redeemable.map((p) => ({
             title: p.title,
             outcome: p.outcome,
             shares: p.size,
             value: p.size * p.curPrice,
-          }))
-        }
+          })),
+        },
       });
     }
-    
+
     // Execute actual redemptions
     console.log("[System] Starting on-chain redemption...");
     const result = await redeemer.redeemAllWinningPositions();
-    
+
     return c.json({
       success: true,
       message: `Redeemed ${result.totalRedeemed}/${result.totalChecked} positions for $${result.totalUsdcRedeemed.toFixed(2)} USDC`,
@@ -2069,7 +2478,7 @@ app.post("/redeem-onchain", async (c) => {
         totalChecked: result.totalChecked,
         totalRedeemed: result.totalRedeemed,
         totalUsdcRedeemed: result.totalUsdcRedeemed,
-        results: result.results.map(r => ({
+        results: result.results.map((r) => ({
           title: r.title,
           outcome: r.outcome,
           shares: r.shares,
@@ -2077,15 +2486,19 @@ app.post("/redeem-onchain", async (c) => {
           txHash: r.txHash,
           usdcRedeemed: r.usdcRedeemed,
           error: r.error,
-        }))
-      }
+        })),
+      },
     });
   } catch (error) {
     console.error("Error during on-chain redemption:", error);
-    return c.json({
-      success: false,
-      error: error instanceof Error ? error.message : "Failed to redeem positions"
-    }, 500);
+    return c.json(
+      {
+        success: false,
+        error:
+          error instanceof Error ? error.message : "Failed to redeem positions",
+      },
+      500,
+    );
   }
 });
 
@@ -2093,55 +2506,72 @@ app.post("/redeem-onchain", async (c) => {
  * POST /system/redeem-single
  * Redeem a single position by condition ID
  */
-app.post("/redeem-single", 
-  zValidator("json", z.object({
-    conditionId: z.string(),
-    outcomeIndex: z.number().min(0).max(1),
-  })),
+app.post(
+  "/redeem-single",
+  zValidator(
+    "json",
+    z.object({
+      conditionId: z.string(),
+      outcomeIndex: z.number().min(0).max(1),
+    }),
+  ),
   async (c) => {
     try {
       const { conditionId, outcomeIndex } = c.req.valid("json");
-      const { getOnChainRedeemerService } = await import("../../services/onchain-redeemer.js");
+      const { getOnChainRedeemerService } =
+        await import("../../services/onchain-redeemer.js");
       const redeemer = getOnChainRedeemerService();
-      
+
       // Get all positions and find the matching one
       const positions = await redeemer.fetchWalletPositions();
-      const position = positions.find(p => 
-        p.conditionId === conditionId && p.outcomeIndex === outcomeIndex
+      const position = positions.find(
+        (p) => p.conditionId === conditionId && p.outcomeIndex === outcomeIndex,
       );
-      
+
       if (!position) {
-        return c.json({
-          success: false,
-          error: "Position not found"
-        }, 404);
+        return c.json(
+          {
+            success: false,
+            error: "Position not found",
+          },
+          404,
+        );
       }
-      
+
       if (!position.redeemable) {
-        return c.json({
-          success: false,
-          error: "Position is not redeemable (market not resolved or you don't hold the winning outcome)"
-        }, 400);
+        return c.json(
+          {
+            success: false,
+            error:
+              "Position is not redeemable (market not resolved or you don't hold the winning outcome)",
+          },
+          400,
+        );
       }
-      
+
       const result = await redeemer.redeemPosition(position);
-      
+
       return c.json({
         success: result.success,
-        message: result.success 
+        message: result.success
           ? `Redeemed ${result.shares.toFixed(2)} shares for $${result.usdcRedeemed?.toFixed(2)} USDC`
           : `Failed to redeem: ${result.error}`,
-        data: result
+        data: result,
       });
     } catch (error) {
       console.error("Error redeeming single position:", error);
-      return c.json({
-        success: false,
-        error: error instanceof Error ? error.message : "Failed to redeem position"
-      }, 500);
+      return c.json(
+        {
+          success: false,
+          error:
+            error instanceof Error
+              ? error.message
+              : "Failed to redeem position",
+        },
+        500,
+      );
     }
-  }
+  },
 );
 
 export default app;
-

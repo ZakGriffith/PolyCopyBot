@@ -54,10 +54,11 @@ Complete guide to deploying your Polymarket copy trading bot on a fresh Windows 
    - ✅ Check "Automatically install necessary tools"
 4. Click through with defaults
 5. **Verify installation** - Open a NEW PowerShell window:
+
    ```powershell
    node --version
    # Should show: v20.x.x
-   
+
    npm --version
    # Should show: 10.x.x
    ```
@@ -71,6 +72,7 @@ npm install -g yarn
 ```
 
 Verify:
+
 ```powershell
 yarn --version
 # Should show: 1.22.x or higher
@@ -84,6 +86,7 @@ npm install -g pm2-windows-startup
 ```
 
 Verify:
+
 ```powershell
 pm2 --version
 # Should show: 5.x.x
@@ -105,6 +108,7 @@ Docker will run PostgreSQL and Redis in containers (much easier than installing 
 3. **Restart your computer** when prompted
 
 After restart, if Ubuntu setup window appears:
+
 - Create a username and password (you won't use this much, just remember it)
 - Close the window when done
 
@@ -143,12 +147,14 @@ docker run hello-world
 ### 3.1 Create a Docker Compose File
 
 1. Create a folder for your database containers:
+
    ```powershell
    mkdir C:\polybot-services
    cd C:\polybot-services
    ```
 
 2. Create the docker-compose file:
+
    ```powershell
    notepad docker-compose.yml
    ```
@@ -156,7 +162,7 @@ docker run hello-world
 3. Paste this content and save:
 
 ```yaml
-version: '3.8'
+version: "3.8"
 
 services:
   postgres:
@@ -210,6 +216,7 @@ docker ps
 ```
 
 You should see two containers running:
+
 ```
 CONTAINER ID   IMAGE             STATUS                   PORTS                    NAMES
 xxxxxxxxxxxx   postgres:15       Up X minutes (healthy)   0.0.0.0:5432->5432/tcp   polybot-postgres
@@ -223,6 +230,7 @@ docker exec -it polybot-postgres psql -U polybot -d polybot -c "SELECT 1 as test
 ```
 
 Should show:
+
 ```
  test
 ------
@@ -237,6 +245,7 @@ docker exec -it polybot-redis redis-cli ping
 ```
 
 Should show:
+
 ```
 PONG
 ```
@@ -256,6 +265,7 @@ cd polybot
 ```
 
 Or if you have the code on a USB drive or another location:
+
 ```powershell
 # Copy the entire folder to your home directory
 Copy-Item -Path "D:\polybot" -Destination "$HOME\polybot" -Recurse
@@ -421,42 +431,42 @@ Paste this content:
 module.exports = {
   apps: [
     {
-      name: 'polybot-backend',
-      cwd: './packages/backend',
-      script: 'dist/index.js',
-      interpreter: 'node',
+      name: "polybot-backend",
+      cwd: "./packages/backend",
+      script: "dist/index.js",
+      interpreter: "node",
       env: {
-        NODE_ENV: 'production',
+        NODE_ENV: "production",
       },
       // Restart on crash
       autorestart: true,
       max_restarts: 10,
       restart_delay: 5000,
       // Logging
-      error_file: './logs/backend-error.log',
-      out_file: './logs/backend-out.log',
+      error_file: "./logs/backend-error.log",
+      out_file: "./logs/backend-out.log",
       merge_logs: true,
-      log_date_format: 'YYYY-MM-DD HH:mm:ss Z',
+      log_date_format: "YYYY-MM-DD HH:mm:ss Z",
       // Memory management
-      max_memory_restart: '500M',
+      max_memory_restart: "500M",
     },
     {
-      name: 'polybot-frontend',
-      cwd: './packages/nextjs',
-      script: 'node_modules/.bin/next',
-      args: 'start -p 3000',
-      interpreter: 'node',
+      name: "polybot-frontend",
+      cwd: "./packages/nextjs",
+      script: "node_modules/.bin/next",
+      args: "start -p 3000",
+      interpreter: "node",
       env: {
-        NODE_ENV: 'production',
+        NODE_ENV: "production",
       },
       autorestart: true,
       max_restarts: 10,
       restart_delay: 5000,
-      error_file: './logs/frontend-error.log',
-      out_file: './logs/frontend-out.log',
+      error_file: "./logs/frontend-error.log",
+      out_file: "./logs/frontend-out.log",
       merge_logs: true,
-      log_date_format: 'YYYY-MM-DD HH:mm:ss Z',
-      max_memory_restart: '500M',
+      log_date_format: "YYYY-MM-DD HH:mm:ss Z",
+      max_memory_restart: "500M",
     },
   ],
 };
@@ -498,6 +508,7 @@ You should see:
 ### 6.7 Access Your Dashboard
 
 Open your web browser and go to:
+
 - **Dashboard**: http://localhost:3000/copybot
 - **Backend Health**: http://localhost:3001/api/system/health
 
@@ -655,11 +666,13 @@ netstat -an | findstr "3000 3001 5432 6379"
 ### 9.2 Docker Issues
 
 **Docker won't start:**
+
 1. Make sure WSL2 is installed: `wsl --status`
 2. Make sure virtualization is enabled in BIOS
 3. Restart Docker Desktop
 
 **Containers won't start:**
+
 ```powershell
 cd C:\polybot-services
 docker-compose down
@@ -668,6 +681,7 @@ docker-compose logs
 ```
 
 **Database connection error:**
+
 ```powershell
 # Check if PostgreSQL container is running
 docker ps | findstr postgres
@@ -680,6 +694,7 @@ docker exec -it polybot-postgres psql -U polybot -d polybot -c "SELECT 1;"
 ```
 
 **Redis connection error:**
+
 ```powershell
 # Check if Redis container is running
 docker ps | findstr redis
@@ -691,6 +706,7 @@ docker exec -it polybot-redis redis-cli ping
 ### 9.3 PM2 Issues
 
 **Apps keep crashing:**
+
 ```powershell
 # Check error logs
 pm2 logs polybot-backend --err --lines 50
@@ -700,6 +716,7 @@ pm2 monit
 ```
 
 **PM2 not starting on boot:**
+
 ```powershell
 # Re-run startup configuration
 pm2-startup install
@@ -775,39 +792,39 @@ pm2 save
 
 ### Essential Commands
 
-| Action | Command |
-|--------|---------|
-| Check status | `pm2 status` |
-| View live logs | `pm2 logs` |
-| Restart all | `pm2 restart all` |
-| Stop all | `pm2 stop all` |
-| Check Docker | `docker ps` |
+| Action         | Command           |
+| -------------- | ----------------- |
+| Check status   | `pm2 status`      |
+| View live logs | `pm2 logs`        |
+| Restart all    | `pm2 restart all` |
+| Stop all       | `pm2 stop all`    |
+| Check Docker   | `docker ps`       |
 
 ### Service Management
 
-| Service | Start | Stop | Status |
-|---------|-------|------|--------|
-| Docker containers | `docker-compose up -d` | `docker-compose down` | `docker ps` |
-| Backend | `pm2 start polybot-backend` | `pm2 stop polybot-backend` | `pm2 status` |
-| Frontend | `pm2 start polybot-frontend` | `pm2 stop polybot-frontend` | `pm2 status` |
+| Service           | Start                        | Stop                        | Status       |
+| ----------------- | ---------------------------- | --------------------------- | ------------ |
+| Docker containers | `docker-compose up -d`       | `docker-compose down`       | `docker ps`  |
+| Backend           | `pm2 start polybot-backend`  | `pm2 stop polybot-backend`  | `pm2 status` |
+| Frontend          | `pm2 start polybot-frontend` | `pm2 stop polybot-frontend` | `pm2 status` |
 
 ### Important Locations
 
-| Item | Location |
-|------|----------|
-| Project folder | `C:\Users\YourName\polybot` |
-| Backend .env | `C:\Users\YourName\polybot\packages\backend\.env` |
-| Backend logs | `C:\Users\YourName\polybot\packages\backend\logs\` |
-| Frontend logs | `C:\Users\YourName\polybot\packages\nextjs\logs\` |
-| Docker services | `C:\polybot-services\` |
-| PM2 config | `C:\Users\YourName\polybot\ecosystem.config.js` |
+| Item            | Location                                           |
+| --------------- | -------------------------------------------------- |
+| Project folder  | `C:\Users\YourName\polybot`                        |
+| Backend .env    | `C:\Users\YourName\polybot\packages\backend\.env`  |
+| Backend logs    | `C:\Users\YourName\polybot\packages\backend\logs\` |
+| Frontend logs   | `C:\Users\YourName\polybot\packages\nextjs\logs\`  |
+| Docker services | `C:\polybot-services\`                             |
+| PM2 config      | `C:\Users\YourName\polybot\ecosystem.config.js`    |
 
 ### URLs
 
-| Service | URL |
-|---------|-----|
-| Dashboard | http://localhost:3000/copybot |
-| Backend API | http://localhost:3001/api |
+| Service      | URL                                     |
+| ------------ | --------------------------------------- |
+| Dashboard    | http://localhost:3000/copybot           |
+| Backend API  | http://localhost:3001/api               |
 | Health check | http://localhost:3001/api/system/health |
 
 ---

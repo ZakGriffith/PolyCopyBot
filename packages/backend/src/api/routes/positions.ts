@@ -2,7 +2,11 @@ import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { db } from "../../db/index.js";
-import { executionIntents, positions, watchedAddresses } from "../../db/schema.js";
+import {
+  executionIntents,
+  positions,
+  watchedAddresses,
+} from "../../db/schema.js";
 import { eq, desc, and, sql, inArray } from "drizzle-orm";
 import { getPolymarketClient } from "../../services/polymarket-client.js";
 import { config } from "../../config/index.js";
@@ -23,7 +27,11 @@ const getExecutionQueue = () =>
   });
 
 const getExecutionWalletAddress = (): string | null => {
-  const wallet = (config.wallet.proxyAddress || config.wallet.address || "").toLowerCase();
+  const wallet = (
+    config.wallet.proxyAddress ||
+    config.wallet.address ||
+    ""
+  ).toLowerCase();
   return wallet && wallet.startsWith("0x") ? wallet : null;
 };
 
@@ -47,7 +55,9 @@ const getOrCreateExecutionWalletRow = async () => {
       label: "Execution wallet (manual)",
       executionEnabled: false,
       percentScale: "100.00",
-      priceDeviationThreshold: String(config.safety.defaultPriceDeviationThreshold ?? 7),
+      priceDeviationThreshold: String(
+        config.safety.defaultPriceDeviationThreshold ?? 7,
+      ),
       isActive: true,
     })
     .returning();
@@ -110,10 +120,7 @@ app.get("/summary", async (c) => {
     });
   } catch (error) {
     console.error("Error fetching position summary:", error);
-    return c.json(
-      { success: false, error: "Failed to fetch summary" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to fetch summary" }, 500);
   }
 });
 
@@ -129,7 +136,7 @@ app.get(
       openOnly: z.coerce.boolean().optional().default(false),
       closedOnly: z.coerce.boolean().optional().default(false),
       watchedAddressId: z.string().uuid().optional(),
-    })
+    }),
   ),
   async (c) => {
     try {
@@ -145,7 +152,8 @@ app.get(
         conditions.push(eq(positions.watchedAddressId, watchedAddressId));
       }
 
-      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const whereClause =
+        conditions.length > 0 ? and(...conditions) : undefined;
 
       const positionsList = await db
         .select({
@@ -159,7 +167,7 @@ app.get(
         .from(positions)
         .leftJoin(
           watchedAddresses,
-          eq(positions.watchedAddressId, watchedAddresses.id)
+          eq(positions.watchedAddressId, watchedAddresses.id),
         )
         .where(whereClause)
         .orderBy(desc(positions.updatedAt));
@@ -175,10 +183,10 @@ app.get(
       console.error("Error fetching positions:", error);
       return c.json(
         { success: false, error: "Failed to fetch positions" },
-        500
+        500,
       );
     }
-  }
+  },
 );
 
 /**
@@ -193,7 +201,11 @@ app.post("/close-all", async (c) => {
       .where(eq(positions.isOpen, true));
 
     if (openPositions.length === 0) {
-      return c.json({ success: true, message: "No open positions to close", closed: 0 });
+      return c.json({
+        success: true,
+        message: "No open positions to close",
+        closed: 0,
+      });
     }
 
     let totalRealizedPnl = 0;
@@ -222,8 +234,10 @@ app.post("/close-all", async (c) => {
         market: pos.marketQuestion,
         realizedPnl: realizedPnl,
       });
-      
-      console.log(`[Positions] Closed: ${pos.marketQuestion} - P/L: $${realizedPnl.toFixed(2)}`);
+
+      console.log(
+        `[Positions] Closed: ${pos.marketQuestion} - P/L: $${realizedPnl.toFixed(2)}`,
+      );
     }
 
     return c.json({
@@ -235,10 +249,7 @@ app.post("/close-all", async (c) => {
     });
   } catch (error) {
     console.error("Error closing all positions:", error);
-    return c.json(
-      { success: false, error: "Failed to close positions" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to close positions" }, 500);
   }
 });
 
@@ -267,7 +278,11 @@ app.post("/liquidate-all", async (c) => {
       totalRedeemed: number;
       totalUsdcRedeemed: number;
     } | null = null;
-    let reconcileResult: { closed: number; missingOnChain: number; errors: string[] } | null = null;
+    let reconcileResult: {
+      closed: number;
+      missingOnChain: number;
+      errors: string[];
+    } | null = null;
 
     if (redeemOnChain) {
       try {
@@ -314,8 +329,12 @@ app.post("/liquidate-all", async (c) => {
           .where(
             and(
               sql`${executionIntents.idempotencyKey} LIKE ${`${LIQUIDATION_PREFIX}${pos.id}%`}`,
-              inArray(executionIntents.status, ["pending", "queued", "executing"])
-            )
+              inArray(executionIntents.status, [
+                "pending",
+                "queued",
+                "executing",
+              ]),
+            ),
           )
           .limit(1);
 
@@ -333,7 +352,9 @@ app.post("/liquidate-all", async (c) => {
           continue;
         }
 
-        const limitPrice = new Decimal(currentPrice).times(bufferMultiplier).toFixed(8);
+        const limitPrice = new Decimal(currentPrice)
+          .times(bufferMultiplier)
+          .toFixed(8);
 
         const idempotencyKey = `${LIQUIDATION_PREFIX}${pos.id}:${Date.now()}`;
 
@@ -375,7 +396,7 @@ app.post("/liquidate-all", async (c) => {
             priority: 1,
             attempts: 10,
             backoff: { type: "fixed", delay: 2000 },
-          }
+          },
         );
 
         await db
@@ -404,7 +425,7 @@ app.post("/liquidate-all", async (c) => {
     console.error("Error liquidating all positions:", error);
     return c.json(
       { success: false, error: "Failed to queue liquidation orders" },
-      500
+      500,
     );
   }
 });
@@ -418,9 +439,14 @@ app.post(
   zValidator(
     "json",
     z.object({
-      priceBufferPercent: z.coerce.number().min(0).max(20).optional().default(2),
+      priceBufferPercent: z.coerce
+        .number()
+        .min(0)
+        .max(20)
+        .optional()
+        .default(2),
       redeemOnChain: z.coerce.boolean().optional().default(false),
-    })
+    }),
   ),
   async (c) => {
     try {
@@ -431,25 +457,26 @@ app.post(
       if (!executionWallet) {
         return c.json(
           { success: false, error: "Execution wallet not configured" },
-          400
+          400,
         );
       }
 
       const redeemer = getOnChainRedeemerService();
       const walletAddress = getExecutionWalletAddress() || undefined;
-      const walletPositions = await redeemer.fetchWalletPositions(walletAddress);
+      const walletPositions =
+        await redeemer.fetchWalletPositions(walletAddress);
 
       const redeemable = walletPositions.filter(
-        (p) => p.redeemable === true && p.curPrice > 0 && p.size > 0
+        (p) => p.redeemable === true && p.curPrice > 0 && p.size > 0,
       );
       const redeemableCount = redeemable.length;
       const totalRedeemableValue = redeemable.reduce(
         (sum, p) => sum + p.size * p.curPrice,
-        0
+        0,
       );
 
       const sellable = walletPositions.filter(
-        (p) => p.size > 0 && p.curPrice > 0 && p.redeemable !== true
+        (p) => p.size > 0 && p.curPrice > 0 && p.redeemable !== true,
       );
 
       if (sellable.length === 0) {
@@ -458,12 +485,17 @@ app.post(
           totalRedeemed: number;
           totalUsdcRedeemed: number;
         } | null = null;
-        let reconcileResult: { closed: number; missingOnChain: number; errors: string[] } | null = null;
+        let reconcileResult: {
+          closed: number;
+          missingOnChain: number;
+          errors: string[];
+        } | null = null;
 
         if (redeemOnChain === true && redeemableCount > 0) {
           try {
             const onChainRedeemer = getOnChainRedeemerService();
-            redeemResult = await onChainRedeemer.redeemAllWinningPositions(walletAddress);
+            redeemResult =
+              await onChainRedeemer.redeemAllWinningPositions(walletAddress);
             const reconciler = getReconciliationService();
             reconcileResult = await reconciler.autoCloseMissingOnChain();
           } catch (error) {
@@ -492,12 +524,17 @@ app.post(
         totalRedeemed: number;
         totalUsdcRedeemed: number;
       } | null = null;
-      let reconcileResult: { closed: number; missingOnChain: number; errors: string[] } | null = null;
+      let reconcileResult: {
+        closed: number;
+        missingOnChain: number;
+        errors: string[];
+      } | null = null;
 
       if (redeemOnChain === true && redeemableCount > 0) {
         try {
           const onChainRedeemer = getOnChainRedeemerService();
-          redeemResult = await onChainRedeemer.redeemAllWinningPositions(walletAddress);
+          redeemResult =
+            await onChainRedeemer.redeemAllWinningPositions(walletAddress);
           const reconciler = getReconciliationService();
           reconcileResult = await reconciler.autoCloseMissingOnChain();
         } catch (error) {
@@ -562,7 +599,7 @@ app.post(
               priority: 1,
               attempts: 10,
               backoff: { type: "fixed", delay: 2000 },
-            }
+            },
           );
 
           await db
@@ -594,10 +631,10 @@ app.post(
       console.error("Error liquidating wallet holdings:", error);
       return c.json(
         { success: false, error: "Failed to queue wallet liquidation orders" },
-        500
+        500,
       );
     }
-  }
+  },
 );
 
 /**
@@ -620,7 +657,7 @@ app.get("/:id", async (c) => {
       .from(positions)
       .leftJoin(
         watchedAddresses,
-        eq(positions.watchedAddressId, watchedAddresses.id)
+        eq(positions.watchedAddressId, watchedAddresses.id),
       )
       .where(eq(positions.id, id))
       .limit(1);
@@ -638,10 +675,7 @@ app.get("/:id", async (c) => {
     });
   } catch (error) {
     console.error("Error fetching position:", error);
-    return c.json(
-      { success: false, error: "Failed to fetch position" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to fetch position" }, 500);
   }
 });
 
@@ -669,10 +703,7 @@ app.delete("/:id", async (c) => {
     });
   } catch (error) {
     console.error("Error deleting position:", error);
-    return c.json(
-      { success: false, error: "Failed to delete position" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to delete position" }, 500);
   }
 });
 
@@ -695,7 +726,7 @@ app.post("/:id/close", async (c) => {
     }
 
     const pos = existing[0]!;
-    
+
     // Calculate realized P/L based on current state
     const size = parseFloat(pos.size);
     const entryPrice = parseFloat(pos.averageEntryPrice);
@@ -714,7 +745,9 @@ app.post("/:id/close", async (c) => {
       .where(eq(positions.id, id))
       .returning();
 
-    console.log(`[Positions] Closed position ${id}: ${pos.marketQuestion} - P/L: $${realizedPnl.toFixed(2)}`);
+    console.log(
+      `[Positions] Closed position ${id}: ${pos.marketQuestion} - P/L: $${realizedPnl.toFixed(2)}`,
+    );
 
     return c.json({
       success: true,
@@ -724,10 +757,7 @@ app.post("/:id/close", async (c) => {
     });
   } catch (error) {
     console.error("Error closing position:", error);
-    return c.json(
-      { success: false, error: "Failed to close position" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to close position" }, 500);
   }
 });
 
@@ -740,11 +770,14 @@ app.post("/archive-by-question", async (c) => {
   try {
     const body = await c.req.json();
     const searchTerm = body.searchTerm;
-    
+
     if (!searchTerm || searchTerm.length < 3) {
-      return c.json({ success: false, error: "Search term must be at least 3 characters" }, 400);
+      return c.json(
+        { success: false, error: "Search term must be at least 3 characters" },
+        400,
+      );
     }
-    
+
     // Archive (close) positions matching the search term - DO NOT DELETE
     const archived = await db
       .update(positions)
@@ -753,11 +786,18 @@ app.post("/archive-by-question", async (c) => {
         closedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(sql`${positions.marketQuestion} ILIKE ${'%' + searchTerm + '%'} AND ${positions.isOpen} = true`)
-      .returning({ id: positions.id, marketQuestion: positions.marketQuestion });
-    
-    console.log(`[Positions] Archived ${archived.length} positions matching "${searchTerm}"`);
-    
+      .where(
+        sql`${positions.marketQuestion} ILIKE ${"%" + searchTerm + "%"} AND ${positions.isOpen} = true`,
+      )
+      .returning({
+        id: positions.id,
+        marketQuestion: positions.marketQuestion,
+      });
+
+    console.log(
+      `[Positions] Archived ${archived.length} positions matching "${searchTerm}"`,
+    );
+
     return c.json({
       success: true,
       message: `Archived ${archived.length} positions matching "${searchTerm}" (not deleted - audit trail preserved)`,
@@ -767,7 +807,7 @@ app.post("/archive-by-question", async (c) => {
     console.error("Error archiving positions:", error);
     return c.json(
       { success: false, error: "Failed to archive positions" },
-      500
+      500,
     );
   }
 });
@@ -781,11 +821,14 @@ app.post("/cleanup-by-question", async (c) => {
   try {
     const body = await c.req.json();
     const searchTerm = body.searchTerm;
-    
+
     if (!searchTerm || searchTerm.length < 3) {
-      return c.json({ success: false, error: "Search term must be at least 3 characters" }, 400);
+      return c.json(
+        { success: false, error: "Search term must be at least 3 characters" },
+        400,
+      );
     }
-    
+
     // NOW ARCHIVES INSTEAD OF DELETING
     const archived = await db
       .update(positions)
@@ -794,11 +837,15 @@ app.post("/cleanup-by-question", async (c) => {
         closedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(sql`${positions.marketQuestion} ILIKE ${'%' + searchTerm + '%'} AND ${positions.isOpen} = true`)
+      .where(
+        sql`${positions.marketQuestion} ILIKE ${"%" + searchTerm + "%"} AND ${positions.isOpen} = true`,
+      )
       .returning({ id: positions.id });
-    
-    console.log(`[Positions] Archived ${archived.length} positions matching "${searchTerm}" (cleanup now archives, not deletes)`);
-    
+
+    console.log(
+      `[Positions] Archived ${archived.length} positions matching "${searchTerm}" (cleanup now archives, not deletes)`,
+    );
+
     return c.json({
       success: true,
       message: `Archived ${archived.length} positions matching "${searchTerm}" (now archives instead of deleting)`,
@@ -808,7 +855,7 @@ app.post("/cleanup-by-question", async (c) => {
     console.error("Error archiving positions:", error);
     return c.json(
       { success: false, error: "Failed to archive positions" },
-      500
+      500,
     );
   }
 });
@@ -868,10 +915,7 @@ app.post("/refresh-prices", async (c) => {
     });
   } catch (error) {
     console.error("Error refreshing prices:", error);
-    return c.json(
-      { success: false, error: "Failed to refresh prices" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to refresh prices" }, 500);
   }
 });
 
@@ -897,21 +941,23 @@ app.post("/refresh-metadata", async (c) => {
 
     // Get unique condition IDs (marketIds)
     const conditionIds = [...new Set(openPositions.map((p) => p.marketId))];
-    
+
     let updated = 0;
     const errors: string[] = [];
 
     for (const conditionId of conditionIds) {
       try {
         // Fetch market data from Polymarket CLOB API
-        const response = await fetch(`https://clob.polymarket.com/markets/${conditionId}`);
+        const response = await fetch(
+          `https://clob.polymarket.com/markets/${conditionId}`,
+        );
         if (!response.ok) {
           errors.push(`Failed to fetch ${conditionId}: ${response.status}`);
           continue;
         }
-        
+
         const market = (await response.json()) as any;
-        
+
         // Build a map of token_id -> outcome name
         const tokenOutcomes: Record<string, string> = {};
         if (market?.tokens && Array.isArray(market.tokens)) {
@@ -919,9 +965,11 @@ app.post("/refresh-metadata", async (c) => {
             tokenOutcomes[String(token.token_id)] = String(token.outcome);
           }
         }
-        
+
         // Update each position with this condition ID (need to update outcome per position)
-        const positionsForMarket = openPositions.filter(p => p.marketId === conditionId);
+        const positionsForMarket = openPositions.filter(
+          (p) => p.marketId === conditionId,
+        );
         for (const position of positionsForMarket) {
           const outcomeName = tokenOutcomes[position.outcomeId] || null;
           await db
@@ -934,14 +982,14 @@ app.post("/refresh-metadata", async (c) => {
             })
             .where(eq(positions.id, position.id));
         }
-        
+
         updated++;
         console.log(
-          `[Positions] Updated metadata for ${conditionId}: ${String(market?.question || "").slice(0, 120)} (${positionsForMarket.length} positions)`
+          `[Positions] Updated metadata for ${conditionId}: ${String(market?.question || "").slice(0, 120)} (${positionsForMarket.length} positions)`,
         );
-        
+
         // Rate limit
-        await new Promise(r => setTimeout(r, 200));
+        await new Promise((r) => setTimeout(r, 200));
       } catch (err: any) {
         errors.push(`Error for ${conditionId}: ${err.message}`);
       }
@@ -955,10 +1003,7 @@ app.post("/refresh-metadata", async (c) => {
     });
   } catch (error) {
     console.error("Error refreshing metadata:", error);
-    return c.json(
-      { success: false, error: "Failed to refresh metadata" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to refresh metadata" }, 500);
   }
 });
 
@@ -995,7 +1040,12 @@ app.post("/backfill-closed-snapshots", async (c) => {
         skipped++;
         continue;
       }
-      if (avgEntry.lte(0) || !lastPrice || lastPrice.lte(0) || realized.isZero()) {
+      if (
+        avgEntry.lte(0) ||
+        !lastPrice ||
+        lastPrice.lte(0) ||
+        realized.isZero()
+      ) {
         skipped++;
         continue;
       }
@@ -1043,7 +1093,7 @@ app.post("/backfill-closed-snapshots", async (c) => {
     console.error("Error backfilling closed snapshots:", error);
     return c.json(
       { success: false, error: "Failed to backfill closed snapshots" },
-      500
+      500,
     );
   }
 });
@@ -1057,34 +1107,42 @@ app.post("/import-from-polymarket", async (c) => {
   try {
     const walletAddress = config.wallet.address;
     if (!walletAddress) {
-      return c.json({ success: false, error: "Wallet address not configured" }, 400);
+      return c.json(
+        { success: false, error: "Wallet address not configured" },
+        400,
+      );
     }
 
     console.log(`[Import] Fetching trade history for ${walletAddress}...`);
-    
+
     // Fetch trades from Polymarket
     const response = await fetch(
-      `https://data-api.polymarket.com/activity?user=${walletAddress}&limit=200`
+      `https://data-api.polymarket.com/activity?user=${walletAddress}&limit=200`,
     );
     const trades = (await response.json()) as any[];
-    
+
     // Filter to BUY trades only
-    const buyTrades = (Array.isArray(trades) ? trades : []).filter((t: any) => t.type === "TRADE" && t.side === "BUY");
+    const buyTrades = (Array.isArray(trades) ? trades : []).filter(
+      (t: any) => t.type === "TRADE" && t.side === "BUY",
+    );
     console.log(`[Import] Found ${buyTrades.length} BUY trades`);
-    
+
     // Group by asset (outcome token)
-    const positionMap: Record<string, {
-      marketId: string;
-      outcomeId: string;
-      marketSlug: string;
-      marketQuestion: string;
-      outcomeName: string;
-      side: string;
-      totalSize: number;
-      totalCost: number;
-      trades: number;
-    }> = {};
-    
+    const positionMap: Record<
+      string,
+      {
+        marketId: string;
+        outcomeId: string;
+        marketSlug: string;
+        marketQuestion: string;
+        outcomeName: string;
+        side: string;
+        totalSize: number;
+        totalCost: number;
+        trades: number;
+      }
+    > = {};
+
     for (const trade of buyTrades) {
       const key = trade.asset;
       if (!positionMap[key]) {
@@ -1106,42 +1164,46 @@ app.post("/import-from-polymarket", async (c) => {
       positionMap[key].totalCost += size * price;
       positionMap[key].trades++;
     }
-    
+
     // Import each position
     const imported: string[] = [];
     const errors: string[] = [];
-    
+
     for (const [outcomeId, pos] of Object.entries(positionMap)) {
       try {
         const avgPrice = pos.totalSize > 0 ? pos.totalCost / pos.totalSize : 0;
-        
+
         // Check if an OPEN position already exists for this outcome
         // This prevents creating duplicates during import
         const existing = await db
           .select()
           .from(positions)
           .where(
-            and(
-              eq(positions.outcomeId, outcomeId),
-              eq(positions.isOpen, true)
-            )
+            and(eq(positions.outcomeId, outcomeId), eq(positions.isOpen, true)),
           )
           .limit(1);
-        
+
         if (existing.length > 0) {
-          console.log(`[Import] Open position already exists for ${pos.marketQuestion.substring(0, 40)}...`);
+          console.log(
+            `[Import] Open position already exists for ${pos.marketQuestion.substring(0, 40)}...`,
+          );
           continue;
         }
-        
+
         // Get first watched address to use as default (required by schema)
-        const defaultAddress = await db.select().from(watchedAddresses).limit(1);
+        const defaultAddress = await db
+          .select()
+          .from(watchedAddresses)
+          .limit(1);
         const watchedAddressId = defaultAddress[0]?.id;
-        
+
         if (!watchedAddressId) {
-          errors.push(`${pos.marketQuestion.substring(0, 30)}: No watched address found`);
+          errors.push(
+            `${pos.marketQuestion.substring(0, 30)}: No watched address found`,
+          );
           continue;
         }
-        
+
         // Insert new position
         await db.insert(positions).values({
           watchedAddressId: watchedAddressId, // Use first watched address
@@ -1159,16 +1221,20 @@ app.post("/import-from-polymarket", async (c) => {
           isOpen: true,
           updatedAt: new Date(),
         });
-        
-        imported.push(`${pos.marketQuestion.substring(0, 50)}: ${pos.totalSize.toFixed(2)} @ $${avgPrice.toFixed(4)}`);
-        console.log(`[Import] Imported: ${pos.marketQuestion.substring(0, 40)}... (${pos.totalSize.toFixed(2)} shares @ $${avgPrice.toFixed(4)})`);
+
+        imported.push(
+          `${pos.marketQuestion.substring(0, 50)}: ${pos.totalSize.toFixed(2)} @ $${avgPrice.toFixed(4)}`,
+        );
+        console.log(
+          `[Import] Imported: ${pos.marketQuestion.substring(0, 40)}... (${pos.totalSize.toFixed(2)} shares @ $${avgPrice.toFixed(4)})`,
+        );
       } catch (error) {
         const msg = error instanceof Error ? error.message : "Unknown error";
         errors.push(`${pos.marketQuestion.substring(0, 30)}: ${msg}`);
         console.error(`[Import] Error importing position:`, error);
       }
     }
-    
+
     return c.json({
       success: true,
       message: `Imported ${imported.length} positions from Polymarket`,
@@ -1179,12 +1245,8 @@ app.post("/import-from-polymarket", async (c) => {
     });
   } catch (error) {
     console.error("Error importing positions:", error);
-    return c.json(
-      { success: false, error: "Failed to import positions" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to import positions" }, 500);
   }
 });
 
 export default app;
-

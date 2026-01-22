@@ -121,3 +121,129 @@
 .link:hover {
   opacity: 80%;
 }
+
+/* Custom scrollbar for trade tables - always visible with arrows */
+.trade-table-scroll {
+  scrollbar-width: auto;
+  scrollbar-color: #64748b #1e293b;
+}
+
+.trade-table-scroll::-webkit-scrollbar {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.trade-table-scroll::-webkit-scrollbar-track {
+  background: #1e293b;
+}
+
+.trade-table-scroll::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #7c8ba3 0%, #64748b 50%, #576275 100%);
+  border: 1px solid #475569;
+  min-height: 30px;
+  min-width: 30px;
+}
+
+.trade-table-scroll::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #94a3b8 0%, #7c8ba3 50%, #64748b 100%);
+}
+
+.trade-table-scroll::-webkit-scrollbar-corner {
+  background: #1e293b;
+}
+
+/* Left arrow button */
+.trade-table-scroll::-webkit-scrollbar-button:horizontal:decrement {
+  background: #1e293b;
+  border: 1px solid #475569;
+  width: 16px;
+  height: 16px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%2394a3b8' d='M10 4L6 8l4 4V4z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.trade-table-scroll::-webkit-scrollbar-button:horizontal:decrement:hover {
+  background-color: #334155;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23e2e8f0' d='M10 4L6 8l4 4V4z'/%3E%3C/svg%3E");
+}
+
+/* Right arrow button */
+.trade-table-scroll::-webkit-scrollbar-button:horizontal:increment {
+  background: #1e293b;
+  border: 1px solid #475569;
+  width: 16px;
+  height: 16px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%2394a3b8' d='M6 4l4 4-4 4V4z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.trade-table-scroll::-webkit-scrollbar-button:horizontal:increment:hover {
+  background-color: #334155;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23e2e8f0' d='M6 4l4 4-4 4V4z'/%3E%3C/svg%3E");
+}
+
+/* Up arrow button */
+.trade-table-scroll::-webkit-scrollbar-button:vertical:decrement {
+  background: #1e293b;
+  border: 1px solid #475569;
+  width: 16px;
+  height: 16px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%2394a3b8' d='M4 10l4-4 4 4H4z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.trade-table-scroll::-webkit-scrollbar-button:vertical:decrement:hover {
+  background-color: #334155;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23e2e8f0' d='M4 10l4-4 4 4H4z'/%3E%3C/svg%3E");
+}
+
+/* Down arrow button */
+.trade-table-scroll::-webkit-scrollbar-button:vertical:increment {
+  background: #1e293b;
+  border: 1px solid #475569;
+  width: 16px;
+  height: 16px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%2394a3b8' d='M4 6l4 4 4-4H4z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.trade-table-scroll::-webkit-scrollbar-button:vertical:increment:hover {
+  background-color: #334155;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23e2e8f0' d='M4 6l4 4 4-4H4z'/%3E%3C/svg%3E");
+}
+
+/* Hide horizontal scrollbar completely while allowing horizontal scroll (synced with top bar) */
+.hide-horizontal-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #64748b #1e293b;
+}
+
+.hide-horizontal-scrollbar::-webkit-scrollbar {
+  width: 14px;
+  height: 0px;
+}
+
+.hide-horizontal-scrollbar::-webkit-scrollbar:horizontal {
+  height: 0px;
+  display: none;
+}
+
+.hide-horizontal-scrollbar::-webkit-scrollbar-track {
+  background: #1e293b;
+  border-radius: 7px;
+}
+
+.hide-horizontal-scrollbar::-webkit-scrollbar-thumb {
+  background: #64748b;
+  border-radius: 7px;
+  border: 2px solid #1e293b;
+}
+
+.hide-horizontal-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}

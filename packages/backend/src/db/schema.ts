@@ -25,18 +25,29 @@ export const watchedAddresses = pgTable(
     label: varchar("label", { length: 255 }),
     isActive: boolean("is_active").notNull().default(true),
     executionEnabled: boolean("execution_enabled").notNull().default(true),
-    percentScale: decimal("percent_scale", { precision: 5, scale: 2 }).notNull().default("100.00"),
+    percentScale: decimal("percent_scale", { precision: 5, scale: 2 })
+      .notNull()
+      .default("100.00"),
     // Optional per-wallet override for MIRROR_WHALE_USD_PERCENT sizing mode (percent of whale notional to mirror).
     // If null, the global system setting `mirror_whale_usd_percent` is used.
-    mirrorWhaleUsdPercentOverride: decimal("mirror_whale_usd_percent_override", {
+    mirrorWhaleUsdPercentOverride: decimal(
+      "mirror_whale_usd_percent_override",
+      {
+        precision: 5,
+        scale: 2,
+      },
+    ),
+    priceDeviationThreshold: decimal("price_deviation_threshold", {
       precision: 5,
       scale: 2,
-    }),
-    priceDeviationThreshold: decimal("price_deviation_threshold", { precision: 5, scale: 2 })
+    })
       .notNull()
       .default("7.00"),
     // High water mark: max invested at any one time (sum of open position costs)
-    maxInvestedAmount: decimal("max_invested_amount", { precision: 18, scale: 8 }).default("0"),
+    maxInvestedAmount: decimal("max_invested_amount", {
+      precision: 18,
+      scale: 8,
+    }).default("0"),
     lastObservedTradeId: varchar("last_observed_trade_id", { length: 255 }),
     lastObservedAt: timestamp("last_observed_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -46,7 +57,7 @@ export const watchedAddresses = pgTable(
   (table) => ({
     addressIdx: index("watched_addresses_address_idx").on(table.address),
     activeIdx: index("watched_addresses_active_idx").on(table.isActive),
-  })
+  }),
 );
 
 // ============================================================================
@@ -77,12 +88,20 @@ export const observedTrades = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => ({
-    watchedAddressIdx: index("observed_trades_watched_address_idx").on(table.watchedAddressId),
-    sourceTradeIdx: index("observed_trades_source_trade_idx").on(table.sourceTradeId),
+    watchedAddressIdx: index("observed_trades_watched_address_idx").on(
+      table.watchedAddressId,
+    ),
+    sourceTradeIdx: index("observed_trades_source_trade_idx").on(
+      table.sourceTradeId,
+    ),
     marketIdx: index("observed_trades_market_idx").on(table.marketId),
-    idempotencyIdx: uniqueIndex("observed_trades_idempotency_idx").on(table.idempotencyKey),
-    executedAtIdx: index("observed_trades_executed_at_idx").on(table.executedAt),
-  })
+    idempotencyIdx: uniqueIndex("observed_trades_idempotency_idx").on(
+      table.idempotencyKey,
+    ),
+    executedAtIdx: index("observed_trades_executed_at_idx").on(
+      table.executedAt,
+    ),
+  }),
 );
 
 // ============================================================================
@@ -107,11 +126,13 @@ export const streamTrades = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => ({
-    streamTradeIdx: uniqueIndex("stream_trades_stream_trade_id_idx").on(table.streamTradeId),
+    streamTradeIdx: uniqueIndex("stream_trades_stream_trade_id_idx").on(
+      table.streamTradeId,
+    ),
     traderIdx: index("stream_trades_trader_idx").on(table.trader),
     assetIdx: index("stream_trades_asset_idx").on(table.assetId),
     executedAtIdx: index("stream_trades_executed_at_idx").on(table.executedAt),
-  })
+  }),
 );
 
 // ============================================================================
@@ -126,8 +147,10 @@ export const streamTraderWatchlist = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => ({
-    traderIdx: uniqueIndex("stream_trader_watchlist_trader_idx").on(table.trader),
-  })
+    traderIdx: uniqueIndex("stream_trader_watchlist_trader_idx").on(
+      table.trader,
+    ),
+  }),
 );
 
 // ============================================================================
@@ -137,8 +160,9 @@ export const executionIntents = pgTable(
   "execution_intents",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    observedTradeId: uuid("observed_trade_id")
-      .references(() => observedTrades.id), // Nullable for manual liquidations
+    observedTradeId: uuid("observed_trade_id").references(
+      () => observedTrades.id,
+    ), // Nullable for manual liquidations
     watchedAddressId: uuid("watched_address_id")
       .notNull()
       .references(() => watchedAddresses.id),
@@ -151,7 +175,10 @@ export const executionIntents = pgTable(
     sourcePrice: decimal("source_price", { precision: 18, scale: 8 }).notNull(),
     sourceSize: decimal("source_size", { precision: 18, scale: 8 }).notNull(),
     scaledSize: decimal("scaled_size", { precision: 18, scale: 8 }).notNull(),
-    percentScaleApplied: decimal("percent_scale_applied", { precision: 5, scale: 2 }).notNull(),
+    percentScaleApplied: decimal("percent_scale_applied", {
+      precision: 5,
+      scale: 2,
+    }).notNull(),
     priceAtCreation: decimal("price_at_creation", { precision: 18, scale: 8 }),
     retryCount: integer("retry_count").notNull().default(0),
     maxRetries: integer("max_retries").notNull().default(3),
@@ -161,11 +188,15 @@ export const executionIntents = pgTable(
     executedAt: timestamp("executed_at"),
   },
   (table) => ({
-    observedTradeIdx: index("execution_intents_observed_trade_idx").on(table.observedTradeId),
+    observedTradeIdx: index("execution_intents_observed_trade_idx").on(
+      table.observedTradeId,
+    ),
     statusIdx: index("execution_intents_status_idx").on(table.status),
-    idempotencyIdx: uniqueIndex("execution_intents_idempotency_idx").on(table.idempotencyKey),
+    idempotencyIdx: uniqueIndex("execution_intents_idempotency_idx").on(
+      table.idempotencyKey,
+    ),
     createdAtIdx: index("execution_intents_created_at_idx").on(table.createdAt),
-  })
+  }),
 );
 
 // ============================================================================
@@ -175,20 +206,28 @@ export const executedTrades = pgTable(
   "executed_trades",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    executionIntentId: uuid("execution_intent_id")
-      .references(() => executionIntents.id), // Nullable for auto-redemptions
+    executionIntentId: uuid("execution_intent_id").references(
+      () => executionIntents.id,
+    ), // Nullable for auto-redemptions
     watchedAddressId: uuid("watched_address_id")
       .notNull()
       .references(() => watchedAddresses.id),
-    observedTradeId: uuid("observed_trade_id")
-      .references(() => observedTrades.id), // Nullable for manual liquidations
+    observedTradeId: uuid("observed_trade_id").references(
+      () => observedTrades.id,
+    ), // Nullable for manual liquidations
     orderId: varchar("order_id", { length: 255 }),
     marketId: varchar("market_id", { length: 255 }).notNull(),
     outcomeId: varchar("outcome_id", { length: 255 }).notNull(),
     side: varchar("side", { length: 10 }).notNull(),
-    requestedPrice: decimal("requested_price", { precision: 18, scale: 8 }).notNull(),
+    requestedPrice: decimal("requested_price", {
+      precision: 18,
+      scale: 8,
+    }).notNull(),
     executedPrice: decimal("executed_price", { precision: 18, scale: 8 }),
-    requestedSize: decimal("requested_size", { precision: 18, scale: 8 }).notNull(),
+    requestedSize: decimal("requested_size", {
+      precision: 18,
+      scale: 8,
+    }).notNull(),
     executedSize: decimal("executed_size", { precision: 18, scale: 8 }),
     slippage: decimal("slippage", { precision: 10, scale: 6 }),
     totalCost: decimal("total_cost", { precision: 18, scale: 8 }),
@@ -203,11 +242,17 @@ export const executedTrades = pgTable(
   (table) => ({
     intentIdx: index("executed_trades_intent_idx").on(table.executionIntentId),
     // Enforce idempotency: one executed trade record per execution intent (nulls allowed for auto-redemptions/manual)
-    intentUniqueIdx: uniqueIndex("executed_trades_intent_unique_idx").on(table.executionIntentId),
-    watchedAddressIdx: index("executed_trades_watched_address_idx").on(table.watchedAddressId),
+    intentUniqueIdx: uniqueIndex("executed_trades_intent_unique_idx").on(
+      table.executionIntentId,
+    ),
+    watchedAddressIdx: index("executed_trades_watched_address_idx").on(
+      table.watchedAddressId,
+    ),
     marketIdx: index("executed_trades_market_idx").on(table.marketId),
-    executedAtIdx: index("executed_trades_executed_at_idx").on(table.executedAt),
-  })
+    executedAtIdx: index("executed_trades_executed_at_idx").on(
+      table.executedAt,
+    ),
+  }),
 );
 
 // ============================================================================
@@ -217,12 +262,15 @@ export const skippedTrades = pgTable(
   "skipped_trades",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    observedTradeId: uuid("observed_trade_id")
-      .references(() => observedTrades.id), // Nullable for manual liquidations
+    observedTradeId: uuid("observed_trade_id").references(
+      () => observedTrades.id,
+    ), // Nullable for manual liquidations
     watchedAddressId: uuid("watched_address_id")
       .notNull()
       .references(() => watchedAddresses.id),
-    executionIntentId: uuid("execution_intent_id").references(() => executionIntents.id),
+    executionIntentId: uuid("execution_intent_id").references(
+      () => executionIntents.id,
+    ),
     reason: varchar("reason", { length: 100 }).notNull(),
     // PRICE_MOVED_UNFAVORABLY, ADDRESS_DISABLED, EXECUTION_DISABLED,
     // KILL_SWITCH_ACTIVE, RATE_LIMIT_EXCEEDED, MAX_EXPOSURE_REACHED, etc.
@@ -234,13 +282,19 @@ export const skippedTrades = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => ({
-    observedTradeIdx: index("skipped_trades_observed_trade_idx").on(table.observedTradeId),
+    observedTradeIdx: index("skipped_trades_observed_trade_idx").on(
+      table.observedTradeId,
+    ),
     // Enforce idempotency: one skipped trade record per observed trade (NULLs allowed for manual ops)
-    observedTradeUniqueIdx: uniqueIndex("skipped_trades_observed_unique_idx").on(table.observedTradeId),
-    watchedAddressIdx: index("skipped_trades_watched_address_idx").on(table.watchedAddressId),
+    observedTradeUniqueIdx: uniqueIndex(
+      "skipped_trades_observed_unique_idx",
+    ).on(table.observedTradeId),
+    watchedAddressIdx: index("skipped_trades_watched_address_idx").on(
+      table.watchedAddressId,
+    ),
     reasonIdx: index("skipped_trades_reason_idx").on(table.reason),
     createdAtIdx: index("skipped_trades_created_at_idx").on(table.createdAt),
-  })
+  }),
 );
 
 // ============================================================================
@@ -259,12 +313,21 @@ export const positions = pgTable(
     outcomeId: varchar("outcome_id", { length: 255 }).notNull(),
     outcomeName: varchar("outcome_name", { length: 255 }),
     size: decimal("size", { precision: 18, scale: 8 }).notNull().default("0"),
-    averageEntryPrice: decimal("average_entry_price", { precision: 18, scale: 8 })
+    averageEntryPrice: decimal("average_entry_price", {
+      precision: 18,
+      scale: 8,
+    })
       .notNull()
       .default("0"),
-    totalCost: decimal("total_cost", { precision: 18, scale: 8 }).notNull().default("0"),
-    realizedPnl: decimal("realized_pnl", { precision: 18, scale: 8 }).notNull().default("0"),
-    unrealizedPnl: decimal("unrealized_pnl", { precision: 18, scale: 8 }).notNull().default("0"),
+    totalCost: decimal("total_cost", { precision: 18, scale: 8 })
+      .notNull()
+      .default("0"),
+    realizedPnl: decimal("realized_pnl", { precision: 18, scale: 8 })
+      .notNull()
+      .default("0"),
+    unrealizedPnl: decimal("unrealized_pnl", { precision: 18, scale: 8 })
+      .notNull()
+      .default("0"),
     lastPrice: decimal("last_price", { precision: 18, scale: 8 }),
     isOpen: boolean("is_open").notNull().default(true),
     openedAt: timestamp("opened_at").notNull().defaultNow(),
@@ -272,15 +335,20 @@ export const positions = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (table) => ({
-    watchedAddressIdx: index("positions_watched_address_idx").on(table.watchedAddressId),
-    marketOutcomeIdx: index("positions_market_outcome_idx").on(table.marketId, table.outcomeId),
+    watchedAddressIdx: index("positions_watched_address_idx").on(
+      table.watchedAddressId,
+    ),
+    marketOutcomeIdx: index("positions_market_outcome_idx").on(
+      table.marketId,
+      table.outcomeId,
+    ),
     isOpenIdx: index("positions_is_open_idx").on(table.isOpen),
     uniquePosition: uniqueIndex("positions_unique").on(
       table.watchedAddressId,
       table.marketId,
-      table.outcomeId
+      table.outcomeId,
     ),
-  })
+  }),
 );
 
 // ============================================================================
@@ -290,11 +358,16 @@ export const pnlSnapshots = pgTable(
   "pnl_snapshots",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    watchedAddressId: uuid("watched_address_id").references(() => watchedAddresses.id),
+    watchedAddressId: uuid("watched_address_id").references(
+      () => watchedAddresses.id,
+    ),
     // null means global snapshot
     snapshotType: varchar("snapshot_type", { length: 50 }).notNull(), // hourly, daily, manual
     realizedPnl: decimal("realized_pnl", { precision: 18, scale: 8 }).notNull(),
-    unrealizedPnl: decimal("unrealized_pnl", { precision: 18, scale: 8 }).notNull(),
+    unrealizedPnl: decimal("unrealized_pnl", {
+      precision: 18,
+      scale: 8,
+    }).notNull(),
     totalPnl: decimal("total_pnl", { precision: 18, scale: 8 }).notNull(),
     openPositionsCount: integer("open_positions_count").notNull(),
     totalTradesCount: integer("total_trades_count").notNull(),
@@ -304,10 +377,12 @@ export const pnlSnapshots = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (table) => ({
-    watchedAddressIdx: index("pnl_snapshots_watched_address_idx").on(table.watchedAddressId),
+    watchedAddressIdx: index("pnl_snapshots_watched_address_idx").on(
+      table.watchedAddressId,
+    ),
     snapshotAtIdx: index("pnl_snapshots_snapshot_at_idx").on(table.snapshotAt),
     typeIdx: index("pnl_snapshots_type_idx").on(table.snapshotType),
-  })
+  }),
 );
 
 // ============================================================================
@@ -324,9 +399,15 @@ export const systemErrors = pgTable(
     message: text("message").notNull(),
     stackTrace: text("stack_trace"),
     context: jsonb("context"),
-    watchedAddressId: uuid("watched_address_id").references(() => watchedAddresses.id),
-    observedTradeId: uuid("observed_trade_id").references(() => observedTrades.id),
-    executionIntentId: uuid("execution_intent_id").references(() => executionIntents.id),
+    watchedAddressId: uuid("watched_address_id").references(
+      () => watchedAddresses.id,
+    ),
+    observedTradeId: uuid("observed_trade_id").references(
+      () => observedTrades.id,
+    ),
+    executionIntentId: uuid("execution_intent_id").references(
+      () => executionIntents.id,
+    ),
     resolved: boolean("resolved").notNull().default(false),
     resolvedAt: timestamp("resolved_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -336,7 +417,7 @@ export const systemErrors = pgTable(
     severityIdx: index("system_errors_severity_idx").on(table.severity),
     resolvedIdx: index("system_errors_resolved_idx").on(table.resolved),
     createdAtIdx: index("system_errors_created_at_idx").on(table.createdAt),
-  })
+  }),
 );
 
 // ============================================================================
@@ -376,9 +457,18 @@ export const tradeArchive = pgTable(
     outcomeId: varchar("outcome_id", { length: 255 }).notNull(),
     outcomeName: varchar("outcome_name", { length: 255 }),
     observedSide: varchar("observed_side", { length: 10 }).notNull(),
-    observedPrice: decimal("observed_price", { precision: 18, scale: 8 }).notNull(),
-    observedSize: decimal("observed_size", { precision: 18, scale: 8 }).notNull(),
-    observedTotalValue: decimal("observed_total_value", { precision: 18, scale: 8 }).notNull(),
+    observedPrice: decimal("observed_price", {
+      precision: 18,
+      scale: 8,
+    }).notNull(),
+    observedSize: decimal("observed_size", {
+      precision: 18,
+      scale: 8,
+    }).notNull(),
+    observedTotalValue: decimal("observed_total_value", {
+      precision: 18,
+      scale: 8,
+    }).notNull(),
     detectionSource: varchar("detection_source", { length: 20 }), // STREAM or POLL
     streamReceivedAt: timestamp("stream_received_at"),
     // Timing fields for delay analysis
@@ -390,8 +480,14 @@ export const tradeArchive = pgTable(
     skipReason: varchar("skip_reason", { length: 100 }),
     skipDetails: jsonb("skip_details"),
     skipSourcePrice: decimal("skip_source_price", { precision: 18, scale: 8 }),
-    skipCurrentPrice: decimal("skip_current_price", { precision: 18, scale: 8 }),
-    skipPriceDeviation: decimal("skip_price_deviation", { precision: 10, scale: 6 }),
+    skipCurrentPrice: decimal("skip_current_price", {
+      precision: 18,
+      scale: 8,
+    }),
+    skipPriceDeviation: decimal("skip_price_deviation", {
+      precision: 10,
+      scale: 6,
+    }),
     skipThreshold: decimal("skip_threshold", { precision: 5, scale: 2 }),
     // Executed Trade Info (if executed)
     executedTradeId: varchar("executed_trade_id", { length: 100 }),
@@ -409,8 +505,14 @@ export const tradeArchive = pgTable(
     executionStatus: varchar("execution_status", { length: 50 }),
     executionLatencyMs: integer("execution_latency_ms"),
     // Calculated fields
-    priceDiffAbsolute: decimal("price_diff_absolute", { precision: 18, scale: 8 }),
-    priceDiffPercent: decimal("price_diff_percent", { precision: 10, scale: 6 }),
+    priceDiffAbsolute: decimal("price_diff_absolute", {
+      precision: 18,
+      scale: 8,
+    }),
+    priceDiffPercent: decimal("price_diff_percent", {
+      precision: 10,
+      scale: 6,
+    }),
     fillRatePercent: decimal("fill_rate_percent", { precision: 10, scale: 6 }),
   },
   (table) => ({
@@ -419,8 +521,10 @@ export const tradeArchive = pgTable(
     modeIdx: index("trade_archive_mode_idx").on(table.mode),
     botActionIdx: index("trade_archive_bot_action_idx").on(table.botAction),
     observedAtIdx: index("trade_archive_observed_at_idx").on(table.observedAt),
-    watchedAddressIdx: index("trade_archive_watched_address_idx").on(table.watchedAddress),
-  })
+    watchedAddressIdx: index("trade_archive_watched_address_idx").on(
+      table.watchedAddress,
+    ),
+  }),
 );
 
 // ============================================================================
@@ -443,42 +547,51 @@ export const marketCache = pgTable(
   (table) => ({
     marketIdIdx: index("market_cache_market_id_idx").on(table.marketId),
     expiresAtIdx: index("market_cache_expires_at_idx").on(table.expiresAt),
-  })
+  }),
 );
 
 // ============================================================================
 // RELATIONS
 // ============================================================================
-export const watchedAddressesRelations = relations(watchedAddresses, ({ many }) => ({
-  observedTrades: many(observedTrades),
-  executionIntents: many(executionIntents),
-  executedTrades: many(executedTrades),
-  skippedTrades: many(skippedTrades),
-  positions: many(positions),
-  pnlSnapshots: many(pnlSnapshots),
-}));
+export const watchedAddressesRelations = relations(
+  watchedAddresses,
+  ({ many }) => ({
+    observedTrades: many(observedTrades),
+    executionIntents: many(executionIntents),
+    executedTrades: many(executedTrades),
+    skippedTrades: many(skippedTrades),
+    positions: many(positions),
+    pnlSnapshots: many(pnlSnapshots),
+  }),
+);
 
-export const observedTradesRelations = relations(observedTrades, ({ one, many }) => ({
-  watchedAddress: one(watchedAddresses, {
-    fields: [observedTrades.watchedAddressId],
-    references: [watchedAddresses.id],
+export const observedTradesRelations = relations(
+  observedTrades,
+  ({ one, many }) => ({
+    watchedAddress: one(watchedAddresses, {
+      fields: [observedTrades.watchedAddressId],
+      references: [watchedAddresses.id],
+    }),
+    executionIntents: many(executionIntents),
+    executedTrades: many(executedTrades),
+    skippedTrades: many(skippedTrades),
   }),
-  executionIntents: many(executionIntents),
-  executedTrades: many(executedTrades),
-  skippedTrades: many(skippedTrades),
-}));
+);
 
-export const executionIntentsRelations = relations(executionIntents, ({ one, many }) => ({
-  observedTrade: one(observedTrades, {
-    fields: [executionIntents.observedTradeId],
-    references: [observedTrades.id],
+export const executionIntentsRelations = relations(
+  executionIntents,
+  ({ one, many }) => ({
+    observedTrade: one(observedTrades, {
+      fields: [executionIntents.observedTradeId],
+      references: [observedTrades.id],
+    }),
+    watchedAddress: one(watchedAddresses, {
+      fields: [executionIntents.watchedAddressId],
+      references: [watchedAddresses.id],
+    }),
+    executedTrades: many(executedTrades),
   }),
-  watchedAddress: one(watchedAddresses, {
-    fields: [executionIntents.watchedAddressId],
-    references: [watchedAddresses.id],
-  }),
-  executedTrades: many(executedTrades),
-}));
+);
 
 export const executedTradesRelations = relations(executedTrades, ({ one }) => ({
   executionIntent: one(executionIntents, {
@@ -516,4 +629,3 @@ export const positionsRelations = relations(positions, ({ one }) => ({
     references: [watchedAddresses.id],
   }),
 }));
-

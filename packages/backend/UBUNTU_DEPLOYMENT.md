@@ -98,6 +98,7 @@ cd polybot
 ```
 
 **Or if transferring from Windows:**
+
 ```bash
 # Create the directory
 mkdir -p ~/polybot
@@ -260,41 +261,41 @@ Paste:
 module.exports = {
   apps: [
     {
-      name: 'polybot-backend',
-      cwd: './packages/backend',
-      script: 'dist/index.js',
-      interpreter: 'node',
+      name: "polybot-backend",
+      cwd: "./packages/backend",
+      script: "dist/index.js",
+      interpreter: "node",
       env: {
-        NODE_ENV: 'production',
+        NODE_ENV: "production",
       },
       // Restart on crash
       autorestart: true,
       max_restarts: 10,
       restart_delay: 5000,
       // Logging
-      error_file: './logs/backend-error.log',
-      out_file: './logs/backend-out.log',
+      error_file: "./logs/backend-error.log",
+      out_file: "./logs/backend-out.log",
       merge_logs: true,
-      log_date_format: 'YYYY-MM-DD HH:mm:ss Z',
+      log_date_format: "YYYY-MM-DD HH:mm:ss Z",
       // Memory management
-      max_memory_restart: '500M',
+      max_memory_restart: "500M",
     },
     {
-      name: 'polybot-frontend',
-      cwd: './packages/nextjs',
-      script: 'node_modules/.bin/next',
-      args: 'start -p 3000',
+      name: "polybot-frontend",
+      cwd: "./packages/nextjs",
+      script: "node_modules/.bin/next",
+      args: "start -p 3000",
       env: {
-        NODE_ENV: 'production',
+        NODE_ENV: "production",
       },
       autorestart: true,
       max_restarts: 10,
       restart_delay: 5000,
-      error_file: './logs/frontend-error.log',
-      out_file: './logs/frontend-out.log',
+      error_file: "./logs/frontend-error.log",
+      out_file: "./logs/frontend-out.log",
       merge_logs: true,
-      log_date_format: 'YYYY-MM-DD HH:mm:ss Z',
-      max_memory_restart: '500M',
+      log_date_format: "YYYY-MM-DD HH:mm:ss Z",
+      max_memory_restart: "500M",
     },
   ],
 };
@@ -349,6 +350,7 @@ The `pm2 startup` command will output a command you need to run with `sudo`. Cop
 ### Via RDP
 
 Open a web browser on your Ubuntu desktop and go to:
+
 - **Dashboard**: `http://localhost:3000/copybot`
 - **Backend API**: `http://localhost:3001/api/system/health`
 
@@ -357,11 +359,13 @@ Open a web browser on your Ubuntu desktop and go to:
 If you want to access the dashboard from your Windows machine:
 
 1. **Find your Ubuntu server's IP address:**
+
    ```bash
    ip addr show | grep inet
    ```
 
 2. **Open firewall ports (if using UFW):**
+
    ```bash
    sudo ufw allow 3000/tcp
    sudo ufw allow 3001/tcp
@@ -477,6 +481,7 @@ tail -f ~/polybot/packages/backend/logs/backend-error.log
 ### Common Issues
 
 **1. Database connection error:**
+
 ```bash
 # Check PostgreSQL is running
 sudo systemctl status postgresql
@@ -486,12 +491,14 @@ psql -U polybot -d polybot -h localhost -c "SELECT 1;"
 ```
 
 **2. Redis connection error:**
+
 ```bash
 # Check Redis is running
 redis-cli ping
 ```
 
 **3. Port already in use:**
+
 ```bash
 # Find what's using the port
 sudo lsof -i :3001
@@ -502,12 +509,14 @@ sudo kill -9 <PID>
 ```
 
 **4. Permission errors:**
+
 ```bash
 # Fix ownership of project files
 sudo chown -R $USER:$USER ~/polybot
 ```
 
 **5. Out of memory:**
+
 ```bash
 # Check memory usage
 free -h
@@ -566,21 +575,21 @@ http://localhost:3000/copybot
 
 ### Service Management
 
-| Service    | Start                          | Stop                           | Status                          |
-|------------|--------------------------------|--------------------------------|---------------------------------|
-| PostgreSQL | `sudo systemctl start postgresql` | `sudo systemctl stop postgresql` | `sudo systemctl status postgresql` |
+| Service    | Start                               | Stop                               | Status                               |
+| ---------- | ----------------------------------- | ---------------------------------- | ------------------------------------ |
+| PostgreSQL | `sudo systemctl start postgresql`   | `sudo systemctl stop postgresql`   | `sudo systemctl status postgresql`   |
 | Redis      | `sudo systemctl start redis-server` | `sudo systemctl stop redis-server` | `sudo systemctl status redis-server` |
-| Backend    | `pm2 start polybot-backend`    | `pm2 stop polybot-backend`     | `pm2 status`                    |
-| Frontend   | `pm2 start polybot-frontend`   | `pm2 stop polybot-frontend`    | `pm2 status`                    |
+| Backend    | `pm2 start polybot-backend`         | `pm2 stop polybot-backend`         | `pm2 status`                         |
+| Frontend   | `pm2 start polybot-frontend`        | `pm2 stop polybot-frontend`        | `pm2 status`                         |
 
 ### Important File Locations
 
-| File | Location |
-|------|----------|
-| Backend .env | `~/polybot/packages/backend/.env` |
-| Backend logs | `~/polybot/packages/backend/logs/` |
-| Frontend logs | `~/polybot/packages/nextjs/logs/` |
-| PM2 config | `~/polybot/ecosystem.config.js` |
+| File          | Location                           |
+| ------------- | ---------------------------------- |
+| Backend .env  | `~/polybot/packages/backend/.env`  |
+| Backend logs  | `~/polybot/packages/backend/logs/` |
+| Frontend logs | `~/polybot/packages/nextjs/logs/`  |
+| PM2 config    | `~/polybot/ecosystem.config.js`    |
 
 ---
 

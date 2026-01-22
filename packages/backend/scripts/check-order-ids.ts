@@ -20,21 +20,25 @@ async function main() {
 
   console.log("Recent executed trades (newest first):");
   console.log("=".repeat(100));
-  
+
   for (const t of trades) {
     const isDryRun = t.orderId?.startsWith("dry-run-");
-    console.log(`[${isDryRun ? "DRY" : "LIVE"}] ${t.side} | Status: ${t.status}`);
+    console.log(
+      `[${isDryRun ? "DRY" : "LIVE"}] ${t.side} | Status: ${t.status}`,
+    );
     console.log(`  OrderID: ${t.orderId?.substring(0, 50)}...`);
     console.log(`  Price: ${t.requestedPrice} → ${t.executedPrice}`);
     console.log(`  Size: ${t.requestedSize} → ${t.executedSize}`);
     console.log(`  Date: ${t.createdAt}`);
     console.log("-".repeat(100));
   }
-  
+
   // Count unique orderId patterns
-  const allTrades = await db.select({ orderId: executedTrades.orderId }).from(executedTrades);
+  const allTrades = await db
+    .select({ orderId: executedTrades.orderId })
+    .from(executedTrades);
   const patterns = new Map<string, number>();
-  
+
   for (const t of allTrades) {
     let pattern = "unknown";
     if (!t.orderId) {
@@ -52,12 +56,12 @@ async function main() {
     }
     patterns.set(pattern, (patterns.get(pattern) ?? 0) + 1);
   }
-  
+
   console.log("\nOrderID pattern breakdown:");
   for (const [pattern, count] of patterns) {
     console.log(`  ${pattern}: ${count}`);
   }
-  
+
   process.exit(0);
 }
 

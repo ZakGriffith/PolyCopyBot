@@ -42,9 +42,11 @@ async function main() {
     (info) => {
       console.log(`\n✅ Server running at http://${info.address}:${info.port}`);
       console.log(`   API Docs: http://${info.address}:${info.port}/`);
-      console.log(`   Health: http://${info.address}:${info.port}/api/system/health`);
+      console.log(
+        `   Health: http://${info.address}:${info.port}/api/system/health`,
+      );
       console.log("\n📊 Dashboard: http://localhost:3000/copybot");
-    }
+    },
   );
 
   // Graceful shutdown
@@ -68,4 +70,3 @@ main().catch((error) => {
   console.error("❌ Failed to start server:", error);
   process.exit(1);
 });
-

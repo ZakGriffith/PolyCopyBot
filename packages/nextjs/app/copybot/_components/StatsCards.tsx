@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useCopyBotStore } from "../_store";
 import { API_URL } from "../_utils/apiUrl";
@@ -38,7 +38,62 @@ export function StatsCards() {
   const [showErrorsModal, setShowErrorsModal] = useState(false);
   const [showFailedJobsModal, setShowFailedJobsModal] = useState(false);
   const [errors, setErrors] = useState<SystemError[]>([]);
-  
+
+  // Reconciliation state
+  const [reconcileLoading, setReconcileLoading] = useState(false);
+  const [reconcileFixing, setReconcileFixing] = useState(false);
+  const [reconcileStatus, setReconcileStatus] = useState<"idle" | "synced" | "issues">("idle");
+  const [reconcileIssues, setReconcileIssues] = useState(0);
+  const [reconcileMessage, setReconcileMessage] = useState<string | null>(null);
+
+  const runReconciliation = async () => {
+    setReconcileLoading(true);
+    setReconcileMessage(null);
+    try {
+      const response = await fetch(`${API_URL}/api/system/reconcile`);
+      const data = await response.json();
+      if (data.success) {
+        const issues = data.data.missingInDb.length + data.data.missingOnChain.length;
+        setReconcileIssues(issues);
+        setReconcileStatus(issues === 0 ? "synced" : "issues");
+      }
+    } catch {
+      setReconcileStatus("idle");
+    } finally {
+      setReconcileLoading(false);
+    }
+  };
+
+  const autoFixReconciliation = async () => {
+    setReconcileFixing(true);
+    setReconcileMessage(null);
+    try {
+      const response = await fetch(`${API_URL}/api/system/reconcile/fix`, { method: "POST" });
+      const data = await response.json();
+      if (data.success) {
+        // Update status based on reconciliation result returned by fix endpoint
+        const reconciliation = data.data?.reconciliation;
+        if (reconciliation) {
+          const issues = reconciliation.missingInDb.length + reconciliation.missingOnChain.length;
+          setReconcileIssues(issues);
+          setReconcileStatus(issues === 0 ? "synced" : "issues");
+        }
+        const imported = data.data?.fixes?.imported ?? 0;
+        const closed = data.data?.fixes?.closed ?? 0;
+        setReconcileMessage(`Fixed: imported ${imported}, closed ${closed}`);
+        // Clear message after a short time to keep the card compact
+        setTimeout(() => setReconcileMessage(null), 8000);
+      } else {
+        setReconcileMessage(data.error || "Auto-fix failed");
+      }
+    } catch (error) {
+      console.error("Error auto-fixing reconciliation:", error);
+      setReconcileMessage("Auto-fix failed");
+    } finally {
+      setReconcileFixing(false);
+    }
+  };
+
   // P/L time period state
   const [pnlPeriod, setPnlPeriod] = useState<PnlPeriod>("all");
   const [periodPnl, setPeriodPnl] = useState<{
@@ -63,7 +118,7 @@ export function StatsCards() {
       }
       setLoadingPnl(false);
     };
-    
+
     fetchPnlByPeriod();
     // Refresh every 30 seconds
     const interval = setInterval(fetchPnlByPeriod, 30000);
@@ -180,9 +235,11 @@ export function StatsCards() {
   return (
     <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
       {/* Wallet & Portfolio Overview */}
-      <div className={`bg-slate-900/50 backdrop-blur border rounded-xl p-4 ${
-        status?.settings?.dryRunMode ? "border-amber-600/50" : "border-indigo-700/50"
-      }`}>
+      <div
+        className={`bg-slate-900/50 backdrop-blur border rounded-xl p-4 ${
+          status?.settings?.dryRunMode ? "border-amber-600/50" : "border-indigo-700/50"
+        }`}
+      >
         <div className="flex items-center justify-between mb-1">
           <span className="text-slate-400 text-sm font-medium">
             {status?.settings?.dryRunMode ? "🧪 Dry Run" : "Portfolio"}
@@ -199,36 +256,47 @@ export function StatsCards() {
             Reset
           </button>
         </div>
-        
+
         {status?.settings?.dryRunMode ? (
-          // DRY RUN MODE - Show simulated wallet based on P/L
+          // DRY RUN MODE - Derive everything from P/L (source of truth)
           <>
-            {/* Dry Run Wallet = Starting Balance + Total P/L */}
-            <div className={`text-2xl font-bold ${totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-              ${(dryRunStartingBalance + totalPnl).toFixed(2)}
-            </div>
-            <div className="mt-1 text-xs space-y-0.5">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Starting:</span>
-                <span className="text-slate-400 font-mono">${dryRunStartingBalance.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">P/L:</span>
-                <span className={`font-mono ${totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
-                  {totalPnl >= 0 ? "+" : ""}{totalPnl.toFixed(2)}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Invested:</span>
-                <span className="text-cyan-400 font-mono">
-                  ${parseFloat(globalPnl?.openPositionsCost || "0").toFixed(2)}
-                </span>
-              </div>
-            </div>
+            {(() => {
+              // Total P/L is the source of truth - it's calculated from actual trades
+              const totalPnlValue = totalPnl; // realized + unrealized from P/L card
+              const totalValue = dryRunStartingBalance + totalPnlValue;
+              const invested = parseFloat(globalPnl?.openPositionsCost || "0");
+              // Cash = Total Value - Position Market Value
+              // Position Market Value = Cost + Unrealized P/L
+              const unrealizedPnlValue = parseFloat(globalPnl?.unrealizedPnl || "0");
+              const positionMarketValue = invested + unrealizedPnlValue;
+              const cash = totalValue - positionMarketValue;
+
+              return (
+                <>
+                  <div className={`text-2xl font-bold ${totalPnlValue >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                    ${totalValue.toFixed(2)}
+                  </div>
+                  <div className="mt-1 text-xs space-y-0.5">
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Cash:</span>
+                      <span className="text-slate-400 font-mono">${cash.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Positions:</span>
+                      <span className="text-cyan-400 font-mono">${positionMarketValue.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">P/L:</span>
+                      <span className={`font-mono ${totalPnlValue >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                        {totalPnlValue >= 0 ? "+" : ""}${totalPnlValue.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
             <div className="mt-2 pt-2 border-t border-slate-700/50 text-xs">
-              <div className="text-amber-400/80 text-center">
-                Simulated trades only
-              </div>
+              <div className="text-amber-400/80 text-center">Simulated trades only</div>
               {watcher?.isRunning && watcher.uptimeMs && (
                 <div className="flex justify-between mt-1.5 text-slate-500">
                   <span>Uptime:</span>
@@ -242,7 +310,10 @@ export function StatsCards() {
           <>
             {/* Total Value = Wallet + Invested */}
             <div className="text-2xl font-bold text-indigo-400">
-              ${((status?.positionSizing?.walletBalance ?? 0) + parseFloat(globalPnl?.openPositionsCost || "0")).toFixed(2)}
+              $
+              {((status?.positionSizing?.walletBalance ?? 0) + parseFloat(globalPnl?.openPositionsCost || "0")).toFixed(
+                2,
+              )}
             </div>
             <div className="mt-1 text-xs space-y-0.5">
               <div className="flex justify-between">
@@ -262,13 +333,15 @@ export function StatsCards() {
               <div className="flex justify-between">
                 <span className="text-slate-500">Trade size:</span>
                 <span className="text-slate-300 font-mono">
-                  ${status?.positionSizing?.tradeAmount?.toFixed(2) ?? "2.00"} ({status?.positionSizing?.tradePercent ?? 2}%)
+                  ${status?.positionSizing?.tradeAmount?.toFixed(2) ?? "2.00"} (
+                  {status?.positionSizing?.tradePercent ?? 2}%)
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Max/market:</span>
                 <span className="text-amber-400 font-mono">
-                  ${status?.positionSizing?.maxPerMarket?.toFixed(2) ?? "5.00"} ({status?.positionSizing?.maxMarketPercent ?? 5}%)
+                  ${status?.positionSizing?.maxPerMarket?.toFixed(2) ?? "5.00"} (
+                  {status?.positionSizing?.maxMarketPercent ?? 5}%)
                 </span>
               </div>
               {watcher?.isRunning && watcher.uptimeMs && (
@@ -287,7 +360,7 @@ export function StatsCards() {
         <div className="flex items-center justify-between mb-1">
           <span className="text-slate-400 text-sm font-medium">P/L</span>
           <div className="flex gap-0.5">
-            {(["1d", "7d", "1m", "1y", "all"] as PnlPeriod[]).map((period) => (
+            {(["1d", "7d", "1m", "1y", "all"] as PnlPeriod[]).map(period => (
               <button
                 key={period}
                 onClick={() => setPnlPeriod(period)}
@@ -297,12 +370,22 @@ export function StatsCards() {
                     : "text-slate-500 hover:text-slate-300 hover:bg-slate-800"
                 }`}
               >
-                {period === "1d" ? "1D" : period === "7d" ? "7D" : period === "1m" ? "1M" : period === "1y" ? "1Y" : "All"}
+                {period === "1d"
+                  ? "1D"
+                  : period === "7d"
+                    ? "7D"
+                    : period === "1m"
+                      ? "1M"
+                      : period === "1y"
+                        ? "1Y"
+                        : "All"}
               </button>
             ))}
           </div>
         </div>
-        <div className={`text-2xl font-bold ${loadingPnl ? "text-slate-500" : getPnlColor(parseFloat(periodPnl?.totalPnl || String(totalPnl)))}`}>
+        <div
+          className={`text-2xl font-bold ${loadingPnl ? "text-slate-500" : getPnlColor(parseFloat(periodPnl?.totalPnl || String(totalPnl)))}`}
+        >
           {loadingPnl ? "..." : formatPnl(parseFloat(periodPnl?.totalPnl || String(totalPnl)))}
         </div>
         <div className="mt-2 flex gap-2 text-xs">
@@ -315,118 +398,94 @@ export function StatsCards() {
         </div>
       </div>
 
-      {/* Open Positions */}
+      {/* Positions & Trades */}
       <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
-        <div className="text-slate-400 text-sm font-medium mb-1">
-          Open Positions
+        <div className="flex justify-between items-start">
+          <div>
+            <div className="text-slate-400 text-sm font-medium mb-1">Open Positions</div>
+            <div className="text-2xl font-bold text-white">
+              {globalPnl?.openPositionsCount ?? 0}
+              <span className="text-slate-500 text-sm font-normal ml-1">
+                / {status?.settings.maxOpenPositions ?? 100}
+              </span>
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-slate-400 text-sm font-medium mb-1">Total Trades</div>
+            <div className="text-2xl font-bold text-white">{globalPnl?.totalTradesCount ?? 0}</div>
+          </div>
         </div>
-        <div className="text-2xl font-bold text-white">
-          {globalPnl?.openPositionsCount ?? 0}
-        </div>
-        <div className="mt-2 text-xs">
-          <div className="flex justify-between">
+        <div className="mt-2 text-xs flex justify-between">
+          <div className="flex gap-1">
             <span className="text-slate-500">Unrealized:</span>
-            <span className={getPnlColor(unrealizedPnl)}>
-              {formatPnl(unrealizedPnl)}
-            </span>
+            <span className={getPnlColor(unrealizedPnl)}>{formatPnl(unrealizedPnl)}</span>
           </div>
-          <div className="flex justify-between mt-0.5">
-            <span className="text-slate-500">Max positions:</span>
-            <span className="text-slate-400">
-              {status?.settings.maxOpenPositions ?? 100}
-            </span>
+          <div className="text-slate-500">
+            Tracked Wallets: {globalPnl?.activeAddressesCount ?? 0}/{globalPnl?.addressesCount ?? 0}
           </div>
         </div>
       </div>
 
-      {/* Total Trades */}
+      {/* System Health */}
       <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
-        <div className="text-slate-400 text-sm font-medium mb-1">
-          Total Trades
-        </div>
-        <div className="text-2xl font-bold text-white">
-          {globalPnl?.totalTradesCount ?? 0}
-        </div>
-        <div className="mt-2 text-xs text-slate-500">
-          Addresses: {globalPnl?.addressesCount ?? 0}
-        </div>
-      </div>
-
-      {/* Rate Limiter */}
-      <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
-        <div className="text-slate-400 text-sm font-medium mb-1">
-          API Usage (last 60s)
-        </div>
-        <div className="space-y-2">
-          {/* Read Rate */}
-          <div>
-            <div className="flex justify-between text-xs mb-1">
-              <span className="text-slate-500">Read</span>
-              <span className="text-slate-400 font-mono">
-                {status?.rateLimiterDetailed?.read?.callsLastMinute ?? 0}/
-                {status?.rateLimiterDetailed?.read?.limitPerMinute ?? 30}
-                <span className="text-slate-600 ml-1">calls/min</span>
-              </span>
-            </div>
-            <div className="h-2 bg-slate-700 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  ((status?.rateLimiterDetailed?.read?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.read?.limitPerMinute || 30)) > 0.8
-                    ? "bg-red-500"
-                    : ((status?.rateLimiterDetailed?.read?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.read?.limitPerMinute || 30)) > 0.5
-                    ? "bg-amber-500"
-                    : "bg-indigo-500"
-                }`}
-                style={{
-                  width: `${Math.min(100, ((status?.rateLimiterDetailed?.read?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.read?.limitPerMinute || 30)) * 100)}%`,
-                }}
-              />
-            </div>
-          </div>
-          {/* Trade Rate */}
-          <div>
-            <div className="flex justify-between text-xs mb-1">
-              <span className="text-slate-500">Trade</span>
-              <span className="text-slate-400 font-mono">
-                {status?.rateLimiterDetailed?.trade?.callsLastMinute ?? 0}/
-                {status?.rateLimiterDetailed?.trade?.limitPerMinute ?? 10}
-                <span className="text-slate-600 ml-1">calls/min</span>
-              </span>
-            </div>
-            <div className="h-2 bg-slate-700 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all ${
-                  ((status?.rateLimiterDetailed?.trade?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.trade?.limitPerMinute || 10)) > 0.8
-                    ? "bg-red-500"
-                    : ((status?.rateLimiterDetailed?.trade?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.trade?.limitPerMinute || 10)) > 0.5
-                    ? "bg-amber-500"
-                    : "bg-purple-500"
-                }`}
-                style={{
-                  width: `${Math.min(100, ((status?.rateLimiterDetailed?.trade?.callsLastMinute ?? 0) / (status?.rateLimiterDetailed?.trade?.limitPerMinute || 10)) * 100)}%`,
-                }}
-              />
-            </div>
-          </div>
-        </div>
-        <div className="mt-2 flex gap-3 text-xs">
+        <div className="text-slate-400 text-sm font-medium mb-1">System</div>
+        <div className="text-2xl font-bold">
           {status?.recentErrorsCount ? (
-            <button
-              onClick={handleErrorsClick}
-              className="text-red-400 hover:text-red-300 hover:underline cursor-pointer transition-colors"
-            >
-              {status.recentErrorsCount} errors →
-            </button>
+            <span className="text-red-400">{status.recentErrorsCount} errors</span>
           ) : (
-            <span className="text-emerald-400">No errors</span>
+            <span className="text-emerald-400">Healthy</span>
           )}
+        </div>
+        <div className="mt-2 flex flex-col gap-1 text-xs">
+          <button
+            onClick={handleErrorsClick}
+            className="text-left text-slate-400 hover:text-slate-300 hover:underline cursor-pointer transition-colors"
+          >
+            View errors →
+          </button>
           <button
             onClick={handleFailedJobsClick}
-            className="text-amber-400 hover:text-amber-300 hover:underline cursor-pointer transition-colors"
+            className="text-left text-slate-400 hover:text-slate-300 hover:underline cursor-pointer transition-colors"
           >
             Failed jobs →
           </button>
         </div>
+      </div>
+
+      {/* Data Sync */}
+      <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
+        <div className="text-slate-400 text-sm font-medium mb-1">Data Sync</div>
+        <div className="text-2xl font-bold">
+          {reconcileFixing ? (
+            <span className="text-slate-400">Fixing...</span>
+          ) : reconcileLoading ? (
+            <span className="text-slate-400">Checking...</span>
+          ) : reconcileStatus === "synced" ? (
+            <span className="text-emerald-400">✓ Synced</span>
+          ) : reconcileStatus === "issues" ? (
+            <span className="text-amber-400">{reconcileIssues} issues</span>
+          ) : (
+            <span className="text-slate-500">—</span>
+          )}
+        </div>
+        <div className="mt-2 flex items-center gap-2">
+          <button
+            onClick={runReconciliation}
+            disabled={reconcileLoading || reconcileFixing}
+            className="text-xs px-2 py-1 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-600 text-white rounded transition-colors"
+          >
+            {reconcileLoading ? "..." : "Check Sync"}
+          </button>
+          <button
+            onClick={autoFixReconciliation}
+            disabled={reconcileLoading || reconcileFixing}
+            className="text-xs px-2 py-1 bg-amber-600 hover:bg-amber-500 disabled:bg-slate-600 text-white rounded transition-colors"
+            title="Import missing positions and close stale ones"
+          >
+            {reconcileFixing ? "..." : "Auto Fix"}
+          </button>
+        </div>
+        {reconcileMessage && <div className="mt-2 text-xs text-slate-400">{reconcileMessage}</div>}
       </div>
 
       {/* Trade Stream - only show when enabled */}
@@ -475,9 +534,7 @@ export function StatsCards() {
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-3xl w-full max-h-[80vh] overflow-hidden flex flex-col">
             <div className="p-4 border-b border-slate-700 flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-white">
-                System Errors ({errors.length})
-              </h3>
+              <h3 className="text-lg font-semibold text-white">System Errors ({errors.length})</h3>
               <button
                 onClick={() => setShowErrorsModal(false)}
                 className="text-slate-400 hover:text-white transition-colors"
@@ -487,25 +544,21 @@ export function StatsCards() {
                 </svg>
               </button>
             </div>
-            
+
             <div className="flex-1 overflow-auto p-4">
               {loadingErrors ? (
                 <div className="flex items-center justify-center py-8">
                   <div className="animate-spin w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full" />
                 </div>
               ) : errors.length === 0 ? (
-                <div className="text-center text-slate-500 py-8">
-                  No errors found
-                </div>
+                <div className="text-center text-slate-500 py-8">No errors found</div>
               ) : (
                 <div className="space-y-3">
-                  {errors.map((error) => (
+                  {errors.map(error => (
                     <div
                       key={error.id}
                       className={`p-3 rounded-lg border ${
-                        error.resolved
-                          ? "bg-slate-800/50 border-slate-700"
-                          : "bg-red-900/20 border-red-800/50"
+                        error.resolved ? "bg-slate-800/50 border-slate-700" : "bg-red-900/20 border-red-800/50"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -516,22 +569,16 @@ export function StatsCards() {
                                 error.severity === "error"
                                   ? "bg-red-500/20 text-red-400"
                                   : error.severity === "warning"
-                                  ? "bg-amber-500/20 text-amber-400"
-                                  : "bg-blue-500/20 text-blue-400"
+                                    ? "bg-amber-500/20 text-amber-400"
+                                    : "bg-blue-500/20 text-blue-400"
                               }`}
                             >
                               {error.severity.toUpperCase()}
                             </span>
-                            <span className="text-xs text-slate-500">
-                              {error.source}
-                            </span>
-                            <span className="text-xs text-slate-600">
-                              {new Date(error.createdAt).toLocaleString()}
-                            </span>
+                            <span className="text-xs text-slate-500">{error.source}</span>
+                            <span className="text-xs text-slate-600">{new Date(error.createdAt).toLocaleString()}</span>
                           </div>
-                          <p className="text-sm text-white break-words">
-                            {error.message}
-                          </p>
+                          <p className="text-sm text-white break-words">{error.message}</p>
                           {error.stack && (
                             <details className="mt-2">
                               <summary className="text-xs text-slate-500 cursor-pointer hover:text-slate-400">
@@ -543,18 +590,14 @@ export function StatsCards() {
                             </details>
                           )}
                         </div>
-                        {error.resolved && (
-                          <span className="text-xs text-emerald-400 shrink-0">
-                            ✓ Resolved
-                          </span>
-                        )}
+                        {error.resolved && <span className="text-xs text-emerald-400 shrink-0">✓ Resolved</span>}
                       </div>
                     </div>
                   ))}
                 </div>
               )}
             </div>
-            
+
             <div className="p-4 border-t border-slate-700 flex justify-between">
               <button
                 onClick={async () => {
@@ -587,9 +630,7 @@ export function StatsCards() {
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-xl max-w-4xl w-full max-h-[80vh] overflow-hidden flex flex-col">
             <div className="p-4 border-b border-slate-700 flex items-center justify-between">
-              <h3 className="text-lg font-semibold text-white">
-                Failed Jobs ({failedJobs.length})
-              </h3>
+              <h3 className="text-lg font-semibold text-white">Failed Jobs ({failedJobs.length})</h3>
               <button
                 onClick={() => setShowFailedJobsModal(false)}
                 className="text-slate-400 hover:text-white transition-colors"
@@ -599,23 +640,18 @@ export function StatsCards() {
                 </svg>
               </button>
             </div>
-            
+
             <div className="flex-1 overflow-auto p-4">
               {loadingFailedJobs ? (
                 <div className="flex items-center justify-center py-8">
                   <div className="animate-spin w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full" />
                 </div>
               ) : failedJobs.length === 0 ? (
-                <div className="text-center text-slate-500 py-8">
-                  No failed jobs
-                </div>
+                <div className="text-center text-slate-500 py-8">No failed jobs</div>
               ) : (
                 <div className="space-y-3">
-                  {failedJobs.map((job) => (
-                    <div
-                      key={job.id}
-                      className="p-3 rounded-lg border bg-amber-900/20 border-amber-800/50"
-                    >
+                  {failedJobs.map(job => (
+                    <div key={job.id} className="p-3 rounded-lg border bg-amber-900/20 border-amber-800/50">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 mb-1 flex-wrap">
@@ -625,16 +661,12 @@ export function StatsCards() {
                             <span className="text-xs text-slate-400 font-mono">
                               {job.data?.scaledSize ? parseFloat(job.data.scaledSize).toFixed(4) : "?"} shares
                             </span>
-                            <span className="text-xs text-slate-500">
-                              Attempts: {job.attemptsMade}
-                            </span>
+                            <span className="text-xs text-slate-500">Attempts: {job.attemptsMade}</span>
                             <span className="text-xs text-slate-600">
                               {job.finishedOn ? new Date(job.finishedOn).toLocaleString() : ""}
                             </span>
                           </div>
-                          <p className="text-sm text-red-400 font-medium mb-1">
-                            {job.failedReason}
-                          </p>
+                          <p className="text-sm text-red-400 font-medium mb-1">{job.failedReason}</p>
                           <p className="text-xs text-slate-500 font-mono truncate">
                             Market: {job.data?.marketId?.substring(0, 20)}...
                           </p>
@@ -669,7 +701,7 @@ export function StatsCards() {
                 </div>
               )}
             </div>
-            
+
             <div className="p-4 border-t border-slate-700 flex justify-between">
               <button
                 onClick={async () => {
@@ -699,4 +731,3 @@ export function StatsCards() {
     </div>
   );
 }
-

@@ -14,7 +14,7 @@ export class TokenBucket {
   constructor(
     private readonly name: string,
     private readonly perSecond: number,
-    private readonly perMinute: number
+    private readonly perMinute: number,
   ) {
     // Use the more restrictive limit
     this.maxTokens = Math.min(perSecond, perMinute / 60);
@@ -29,7 +29,7 @@ export class TokenBucket {
     this.callsLastMinute.push(now);
     // Clean up old entries (older than 1 minute)
     const oneMinuteAgo = now - 60000;
-    this.callsLastMinute = this.callsLastMinute.filter(t => t > oneMinuteAgo);
+    this.callsLastMinute = this.callsLastMinute.filter((t) => t > oneMinuteAgo);
   }
 
   private refill(): void {
@@ -55,7 +55,7 @@ export class TokenBucket {
     const waitTimeMs = Math.ceil(tokensNeeded / this.refillRate);
 
     console.log(
-      `[RateLimiter:${this.name}] Waiting ${waitTimeMs}ms for ${tokensNeeded.toFixed(2)} tokens`
+      `[RateLimiter:${this.name}] Waiting ${waitTimeMs}ms for ${tokensNeeded.toFixed(2)} tokens`,
     );
 
     await this.delay(waitTimeMs);
@@ -85,25 +85,54 @@ export class TokenBucket {
     max: number;
     refillRatePerSec: number;
     timeToFullMs: number;
+    callsLastSecond: number;
+    callsLast5Seconds: number;
+    callsLast10Seconds: number;
     callsLastMinute: number;
+    limitPerSecond: number;
     limitPerMinute: number;
+    recentCallTimestamps: number[];
   } {
     this.refill();
     const tokensNeeded = this.maxTokens - this.tokens;
-    const timeToFullMs = tokensNeeded > 0 ? Math.ceil(tokensNeeded / this.refillRate) : 0;
-    
+    const timeToFullMs =
+      tokensNeeded > 0 ? Math.ceil(tokensNeeded / this.refillRate) : 0;
+
     // Clean up old entries
     const now = Date.now();
     const oneMinuteAgo = now - 60000;
-    this.callsLastMinute = this.callsLastMinute.filter(t => t > oneMinuteAgo);
-    
+    this.callsLastMinute = this.callsLastMinute.filter((t) => t > oneMinuteAgo);
+
+    // Calculate calls in different time windows
+    const oneSecondAgo = now - 1000;
+    const fiveSecondsAgo = now - 5000;
+    const tenSecondsAgo = now - 10000;
+
+    const callsLastSecond = this.callsLastMinute.filter(
+      (t) => t > oneSecondAgo,
+    ).length;
+    const callsLast5Seconds = this.callsLastMinute.filter(
+      (t) => t > fiveSecondsAgo,
+    ).length;
+    const callsLast10Seconds = this.callsLastMinute.filter(
+      (t) => t > tenSecondsAgo,
+    ).length;
+
     return {
       available: this.tokens,
       max: this.maxTokens,
       refillRatePerSec: this.refillRate * 1000,
       timeToFullMs,
+      callsLastSecond,
+      callsLast5Seconds,
+      callsLast10Seconds,
       callsLastMinute: this.callsLastMinute.length,
+      limitPerSecond: this.perSecond,
       limitPerMinute: this.perMinute,
+      // Include recent timestamps for detailed analysis (last 10 seconds only)
+      recentCallTimestamps: this.callsLastMinute.filter(
+        (t) => t > tenSecondsAgo,
+      ),
     };
   }
 
@@ -128,12 +157,12 @@ export class RateLimiterManager {
     this.readLimiter = new TokenBucket(
       "read",
       config.read.perSecond,
-      config.read.perMinute
+      config.read.perMinute,
     );
     this.tradeLimiter = new TokenBucket(
       "trade",
       config.trade.perSecond,
-      config.trade.perMinute
+      config.trade.perMinute,
     );
   }
 
@@ -160,10 +189,7 @@ export class RateLimiterManager {
     };
   }
 
-  getDetailedStatus(): {
-    read: { available: number; max: number; refillRatePerSec: number; timeToFullMs: number; callsLastMinute: number; limitPerMinute: number };
-    trade: { available: number; max: number; refillRatePerSec: number; timeToFullMs: number; callsLastMinute: number; limitPerMinute: number };
-  } {
+  getDetailedStatus() {
     return {
       read: this.readLimiter.getDetailedStatus(),
       trade: this.tradeLimiter.getDetailedStatus(),
@@ -171,3 +197,98 @@ export class RateLimiterManager {
   }
 }
 
+/**
+ * Trade Activity Tracker
+ *
+ * Tracks executed and observed trades for real-time monitoring.
+ */
+export class TradeActivityTracker {
+  private observedTrades: number[] = []; // timestamps
+  private executedTrades: number[] = [];
+  private skippedTrades: number[] = [];
+
+  trackObserved(): void {
+    this.cleanup();
+    this.observedTrades.push(Date.now());
+  }
+
+  trackExecuted(): void {
+    this.cleanup();
+    this.executedTrades.push(Date.now());
+  }
+
+  trackSkipped(): void {
+    this.cleanup();
+    this.skippedTrades.push(Date.now());
+  }
+
+  private cleanup(): void {
+    const now = Date.now();
+    const fiveMinutesAgo = now - 300000;
+    this.observedTrades = this.observedTrades.filter((t) => t > fiveMinutesAgo);
+    this.executedTrades = this.executedTrades.filter((t) => t > fiveMinutesAgo);
+    this.skippedTrades = this.skippedTrades.filter((t) => t > fiveMinutesAgo);
+  }
+
+  getStats(): {
+    observed: {
+      lastSecond: number;
+      last10Seconds: number;
+      lastMinute: number;
+      last5Minutes: number;
+    };
+    executed: {
+      lastSecond: number;
+      last10Seconds: number;
+      lastMinute: number;
+      last5Minutes: number;
+    };
+    skipped: {
+      lastSecond: number;
+      last10Seconds: number;
+      lastMinute: number;
+      last5Minutes: number;
+    };
+  } {
+    this.cleanup();
+    const now = Date.now();
+    const oneSecondAgo = now - 1000;
+    const tenSecondsAgo = now - 10000;
+    const oneMinuteAgo = now - 60000;
+    const fiveMinutesAgo = now - 300000;
+
+    const countInWindow = (timestamps: number[], since: number) =>
+      timestamps.filter((t) => t > since).length;
+
+    return {
+      observed: {
+        lastSecond: countInWindow(this.observedTrades, oneSecondAgo),
+        last10Seconds: countInWindow(this.observedTrades, tenSecondsAgo),
+        lastMinute: countInWindow(this.observedTrades, oneMinuteAgo),
+        last5Minutes: countInWindow(this.observedTrades, fiveMinutesAgo),
+      },
+      executed: {
+        lastSecond: countInWindow(this.executedTrades, oneSecondAgo),
+        last10Seconds: countInWindow(this.executedTrades, tenSecondsAgo),
+        lastMinute: countInWindow(this.executedTrades, oneMinuteAgo),
+        last5Minutes: countInWindow(this.executedTrades, fiveMinutesAgo),
+      },
+      skipped: {
+        lastSecond: countInWindow(this.skippedTrades, oneSecondAgo),
+        last10Seconds: countInWindow(this.skippedTrades, tenSecondsAgo),
+        lastMinute: countInWindow(this.skippedTrades, oneMinuteAgo),
+        last5Minutes: countInWindow(this.skippedTrades, fiveMinutesAgo),
+      },
+    };
+  }
+}
+
+// Singleton instance
+let tradeActivityTracker: TradeActivityTracker | null = null;
+
+export function getTradeActivityTracker(): TradeActivityTracker {
+  if (!tradeActivityTracker) {
+    tradeActivityTracker = new TradeActivityTracker();
+  }
+  return tradeActivityTracker;
+}

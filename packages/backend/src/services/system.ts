@@ -23,7 +23,9 @@ import { Contract } from "@ethersproject/contracts";
 // USDC.e (Bridged USDC) contract on Polygon - THIS IS WHAT POLYMARKET USES
 // NOT to be confused with native USDC (0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359)
 const USDC_E_ADDRESS = "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174";
-const ERC20_ABI = ["function balanceOf(address account) view returns (uint256)"];
+const ERC20_ABI = [
+  "function balanceOf(address account) view returns (uint256)",
+];
 
 /**
  * System Service
@@ -41,14 +43,21 @@ export class SystemService {
   async getOnChainUsdcBalance(): Promise<number> {
     // Return cached value if still fresh
     const now = Date.now();
-    if (this.cachedUsdcBalance !== null && (now - this.lastBalanceFetch) < this.BALANCE_CACHE_TTL_MS) {
+    if (
+      this.cachedUsdcBalance !== null &&
+      now - this.lastBalanceFetch < this.BALANCE_CACHE_TTL_MS
+    ) {
       return this.cachedUsdcBalance;
     }
 
-    const balanceAddress = (config.wallet.proxyAddress || config.wallet.address)?.toLowerCase();
+    const balanceAddress = (
+      config.wallet.proxyAddress || config.wallet.address
+    )?.toLowerCase();
 
     if (!balanceAddress || !config.polygon?.rpcUrl) {
-      console.warn("[System] No wallet address or RPC URL configured, using fallback balance");
+      console.warn(
+        "[System] No wallet address or RPC URL configured, using fallback balance",
+      );
       return config.positionSizing.accountBalance;
     }
 
@@ -56,10 +65,10 @@ export class SystemService {
       const provider = new JsonRpcProvider(config.polygon.rpcUrl);
       const usdc = new Contract(USDC_E_ADDRESS, ERC20_ABI, provider);
       const balance = await usdc.balanceOf(balanceAddress);
-      
+
       this.cachedUsdcBalance = parseFloat(balance.toString()) / 1e6;
       this.lastBalanceFetch = now;
-      
+
       return this.cachedUsdcBalance;
     } catch (error) {
       console.error("[System] Error fetching on-chain USDC balance:", error);
@@ -144,7 +153,7 @@ export class SystemService {
         updatedAt: new Date(),
       })
       .where(
-        sql`${executionIntents.status} IN ('pending', 'queued', 'executing') AND ${executionIntents.side} = 'BUY'`
+        sql`${executionIntents.status} IN ('pending', 'queued', 'executing') AND ${executionIntents.side} = 'BUY'`,
       );
 
     console.log("[System] Kill switch ACTIVATED");
@@ -169,6 +178,72 @@ export class SystemService {
   /**
    * Get kill switch status
    */
+
+  // ==========================================================================
+  // SIMULATED WALLET BALANCE (Dry Run)
+  // ==========================================================================
+
+  /**
+   * Get the simulated wallet balance for dry run mode.
+   * This tracks a realistic wallet that changes with each trade.
+   */
+  async getSimulatedWalletBalance(): Promise<number> {
+    const result = await db
+      .select()
+      .from(systemState)
+      .where(eq(systemState.key, "simulated_wallet_balance"))
+      .limit(1);
+
+    if (result[0]?.value !== undefined && result[0]?.value !== null) {
+      return Number(result[0].value);
+    }
+
+    // If not set, initialize from config
+    const startBalance = config.positionSizing.dryRunStartBalance ?? 
+                         config.positionSizing.accountBalance;
+    await this.setSimulatedWalletBalance(startBalance, "init");
+    return startBalance;
+  }
+
+  /**
+   * Set the simulated wallet balance
+   */
+  async setSimulatedWalletBalance(balance: number, updatedBy?: string): Promise<void> {
+    const existing = await db
+      .select()
+      .from(systemState)
+      .where(eq(systemState.key, "simulated_wallet_balance"))
+      .limit(1);
+
+    if (existing.length > 0) {
+      await db
+        .update(systemState)
+        .set({
+          value: balance,
+          updatedAt: new Date(),
+          updatedBy,
+        })
+        .where(eq(systemState.key, "simulated_wallet_balance"));
+    } else {
+      await db.insert(systemState).values({
+        key: "simulated_wallet_balance",
+        value: balance,
+        updatedBy,
+      });
+    }
+  }
+
+  /**
+   * Adjust the simulated wallet balance (add or subtract)
+   * Returns the new balance
+   */
+  async adjustSimulatedWalletBalance(amount: number, reason?: string): Promise<number> {
+    const current = await this.getSimulatedWalletBalance();
+    const newBalance = Math.max(0, current + amount); // Don't go negative
+    await this.setSimulatedWalletBalance(newBalance, reason);
+    console.log(`[System] Simulated wallet: $${current.toFixed(2)} ${amount >= 0 ? '+' : ''}${amount.toFixed(2)} = $${newBalance.toFixed(2)} (${reason})`);
+    return newBalance;
+  }
   async isKillSwitchActive(): Promise<boolean> {
     const result = await db
       .select()
@@ -200,21 +275,28 @@ export class SystemService {
     // - Live: use actual USDC.e balance from chain (cached)
     const isDryRun = settings.dry_run_mode === true;
     const dryRunStartBalance =
-      config.positionSizing.dryRunStartBalance ?? config.positionSizing.accountBalance;
-    const accountBalance = isDryRun ? dryRunStartBalance : await this.getOnChainUsdcBalance();
+      config.positionSizing.dryRunStartBalance ??
+      config.positionSizing.accountBalance;
+    const accountBalance = isDryRun
+      ? dryRunStartBalance
+      : await this.getOnChainUsdcBalance();
 
     return {
       killSwitchActive: settings.kill_switch_active === true,
       globalExecutionEnabled: settings.global_execution_enabled !== false,
       dryRunMode: isDryRun,
-      maxTradesPerMinute: Number(settings.max_trades_per_minute) || config.safety.maxTradesPerMinute,
+      maxTradesPerMinute:
+        Number(settings.max_trades_per_minute) ||
+        config.safety.maxTradesPerMinute,
       maxExposurePerMarket: (() => {
         const v = Number(settings.max_exposure_per_market);
         return Number.isFinite(v) ? v : config.safety.maxExposurePerMarket;
       })(),
-      maxOpenPositions: Number(settings.max_open_positions) || config.safety.maxOpenPositions,
+      maxOpenPositions:
+        Number(settings.max_open_positions) || config.safety.maxOpenPositions,
       // Position sizing settings
-      tradePercent: Number(settings.trade_percent) || config.positionSizing.tradePercent,
+      tradePercent:
+        Number(settings.trade_percent) || config.positionSizing.tradePercent,
       maxMarketPercent: (() => {
         const v = Number(settings.max_market_percent);
         return Number.isFinite(v) ? v : config.positionSizing.maxMarketPercent;
@@ -224,7 +306,9 @@ export class SystemService {
       // P/L offset for Trading Base (defaults to 0)
       tradingBasePnlOffset: Number(settings.trading_base_pnl_offset) || 0,
       // Price deviation threshold - applies to all addresses
-      defaultPriceDeviationThreshold: Number(settings.default_price_deviation_threshold) || config.safety.defaultPriceDeviationThreshold,
+      defaultPriceDeviationThreshold:
+        Number(settings.default_price_deviation_threshold) ||
+        config.safety.defaultPriceDeviationThreshold,
       // Policy knobs
       buyEnabled: settings.buy_enabled !== false,
       buyTargetSpendUsd: Number(settings.buy_target_spend_usd) || 2,
@@ -237,7 +321,8 @@ export class SystemService {
       minSellShares: Number(settings.min_sell_shares) || 0,
       takeProfitEnabled: settings.take_profit_enabled === true,
       takeProfitThresholdPct: Number(settings.take_profit_threshold_pct) || 20,
-      takeProfitMinSellPercent: Number(settings.take_profit_min_sell_percent) || 50,
+      takeProfitMinSellPercent:
+        Number(settings.take_profit_min_sell_percent) || 50,
       buySizingMode: (settings.buy_sizing_mode as any) || "MIRROR_WHALE_SIZE",
       sellSizingMode: (settings.sell_sizing_mode as any) || "MIRROR_WHALE_SIZE",
       mirrorWhaleUsdPercent: Number(settings.mirror_whale_usd_percent) || 10,
@@ -252,7 +337,7 @@ export class SystemService {
    */
   async updateSettings(
     settings: Partial<SystemSettings>,
-    updatedBy?: string
+    updatedBy?: string,
   ): Promise<void> {
     const keyMap: Record<keyof SystemSettings, string> = {
       killSwitchActive: "kill_switch_active",
@@ -316,14 +401,17 @@ export class SystemService {
         }
 
         // Special handling: when price deviation threshold changes, update ALL addresses
-        if (key === "defaultPriceDeviationThreshold" && typeof value === "number") {
-          await db
-            .update(watchedAddresses)
-            .set({ 
-              priceDeviationThreshold: String(value),
-              updatedAt: new Date() 
-            });
-          console.log(`[System] Updated price deviation threshold to ${value}% for all addresses`);
+        if (
+          key === "defaultPriceDeviationThreshold" &&
+          typeof value === "number"
+        ) {
+          await db.update(watchedAddresses).set({
+            priceDeviationThreshold: String(value),
+            updatedAt: new Date(),
+          });
+          console.log(
+            `[System] Updated price deviation threshold to ${value}% for all addresses`,
+          );
         }
       }
     }
@@ -336,7 +424,9 @@ export class SystemService {
   /**
    * Add a new watched address
    */
-  async addWatchedAddress(input: WatchedAddressInput): Promise<typeof watchedAddresses.$inferSelect> {
+  async addWatchedAddress(
+    input: WatchedAddressInput,
+  ): Promise<typeof watchedAddresses.$inferSelect> {
     // Check if address already exists and is active
     const existing = await db
       .select()
@@ -344,8 +434,8 @@ export class SystemService {
       .where(
         and(
           eq(watchedAddresses.address, input.address.toLowerCase()),
-          eq(watchedAddresses.isActive, true)
-        )
+          eq(watchedAddresses.isActive, true),
+        ),
       )
       .limit(1);
 
@@ -367,7 +457,8 @@ export class SystemService {
         executionEnabled: input.executionEnabled,
         percentScale: String(input.percentScale),
         mirrorWhaleUsdPercentOverride:
-          input.mirrorWhaleUsdPercentOverride === null || input.mirrorWhaleUsdPercentOverride === undefined
+          input.mirrorWhaleUsdPercentOverride === null ||
+          input.mirrorWhaleUsdPercentOverride === undefined
             ? null
             : String(input.mirrorWhaleUsdPercentOverride),
         priceDeviationThreshold: String(input.priceDeviationThreshold),
@@ -383,7 +474,7 @@ export class SystemService {
    */
   async updateWatchedAddress(
     id: string,
-    input: UpdateWatchedAddress
+    input: UpdateWatchedAddress,
   ): Promise<typeof watchedAddresses.$inferSelect | null> {
     const updateData: Record<string, unknown> = { updatedAt: new Date() };
 
@@ -397,10 +488,14 @@ export class SystemService {
       updateData.percentScale = String(input.percentScale);
     if (input.mirrorWhaleUsdPercentOverride !== undefined) {
       updateData.mirrorWhaleUsdPercentOverride =
-        input.mirrorWhaleUsdPercentOverride === null ? null : String(input.mirrorWhaleUsdPercentOverride);
+        input.mirrorWhaleUsdPercentOverride === null
+          ? null
+          : String(input.mirrorWhaleUsdPercentOverride);
     }
     if (input.priceDeviationThreshold !== undefined)
-      updateData.priceDeviationThreshold = String(input.priceDeviationThreshold);
+      updateData.priceDeviationThreshold = String(
+        input.priceDeviationThreshold,
+      );
 
     const [updated] = await db
       .update(watchedAddresses)
@@ -432,11 +527,14 @@ export class SystemService {
   /**
    * Get all watched addresses
    */
-  async getWatchedAddresses(includeRemoved = false): Promise<
-    (typeof watchedAddresses.$inferSelect)[]
-  > {
+  async getWatchedAddresses(
+    includeRemoved = false,
+  ): Promise<(typeof watchedAddresses.$inferSelect)[]> {
     if (includeRemoved) {
-      return db.select().from(watchedAddresses).orderBy(desc(watchedAddresses.createdAt));
+      return db
+        .select()
+        .from(watchedAddresses)
+        .orderBy(desc(watchedAddresses.createdAt));
     }
 
     return db
@@ -449,7 +547,9 @@ export class SystemService {
   /**
    * Get a single watched address by ID
    */
-  async getWatchedAddress(id: string): Promise<typeof watchedAddresses.$inferSelect | null> {
+  async getWatchedAddress(
+    id: string,
+  ): Promise<typeof watchedAddresses.$inferSelect | null> {
     const [address] = await db
       .select()
       .from(watchedAddresses)
@@ -514,6 +614,7 @@ export class SystemService {
     openPositionsCost: string;
     totalTradesCount: number;
     addressesCount: number;
+    activeAddressesCount: number;
   }> {
     // Get realized P/L from all positions
     const positionPnl = await db
@@ -535,6 +636,16 @@ export class SystemService {
       .from(watchedAddresses)
       .where(eq(watchedAddresses.isActive, true));
 
+    const activeAddressesCount = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(watchedAddresses)
+      .where(
+        and(
+          eq(watchedAddresses.isActive, true),
+          eq(watchedAddresses.executionEnabled, true),
+        ),
+      );
+
     const realized = new Decimal(positionPnl[0]?.realizedPnl || "0");
     const unrealized = new Decimal(positionPnl[0]?.unrealizedPnl || "0");
     const total = realized.plus(unrealized);
@@ -547,6 +658,7 @@ export class SystemService {
       openPositionsCost: positionPnl[0]?.openCost || "0",
       totalTradesCount: Number(tradesCount[0]?.count || 0),
       addressesCount: Number(addressesCount[0]?.count || 0),
+      activeAddressesCount: Number(activeAddressesCount[0]?.count || 0),
     };
   }
 
@@ -555,7 +667,7 @@ export class SystemService {
    */
   async createPnlSnapshot(
     watchedAddressId?: string,
-    snapshotType: "hourly" | "daily" | "manual" = "manual"
+    snapshotType: "hourly" | "daily" | "manual" = "manual",
   ): Promise<void> {
     if (watchedAddressId) {
       const pnl = await this.calculateAddressPnl(watchedAddressId);
@@ -636,4 +748,3 @@ export function getSystemService(): SystemService {
   }
   return systemInstance;
 }
-

@@ -1,6 +1,6 @@
 /**
  * Reconciliation Service
- * 
+ *
  * Compares database positions with actual on-chain Polymarket holdings
  * to ensure accurate tracking and detect discrepancies.
  */
@@ -48,7 +48,7 @@ export class ReconciliationService {
    */
   async reconcile(): Promise<ReconciliationResult> {
     console.log("[Reconciliation] Starting reconciliation...");
-    
+
     const result: ReconciliationResult = {
       timestamp: new Date(),
       onChainPositions: 0,
@@ -72,10 +72,10 @@ export class ReconciliationService {
       const onChainRedeemer = getOnChainRedeemerService();
       // IMPORTANT: reconcile must compare against *all* wallet positions, not only redeemable winners.
       const onChainPositions = await onChainRedeemer.fetchWalletPositions();
-      
+
       // Get wallet balance
       result.summary.walletBalance = await onChainRedeemer.getUsdcBalance();
-      
+
       // Get database positions
       const dbPositions = await db
         .select()
@@ -86,7 +86,7 @@ export class ReconciliationService {
       result.databasePositions = dbPositions.length;
 
       // Build maps for comparison
-      const onChainMap = new Map<string, typeof onChainPositions[0]>();
+      const onChainMap = new Map<string, (typeof onChainPositions)[0]>();
       for (const pos of onChainPositions) {
         // Key by conditionId + asset (outcome token id) for uniqueness
         const key = `${pos.conditionId}-${pos.asset}`;
@@ -127,7 +127,8 @@ export class ReconciliationService {
           });
         } else {
           existing.totalSize += size;
-          if (existing.lastPrice === 0 && lastPrice !== 0) existing.lastPrice = lastPrice;
+          if (existing.lastPrice === 0 && lastPrice !== 0)
+            existing.lastPrice = lastPrice;
           existing.databaseValue += value;
         }
 
@@ -137,7 +138,7 @@ export class ReconciliationService {
       // Check for positions missing in database
       for (const [key, onChainPos] of onChainMap) {
         const dbMatch = dbMap.get(key);
-        
+
         if (!dbMatch) {
           result.missingInDb.push({
             conditionId: onChainPos.conditionId,
@@ -151,7 +152,7 @@ export class ReconciliationService {
         } else {
           // Check for value mismatch
           const shareDiff = Math.abs(onChainPos.size - dbMatch.totalSize);
-          
+
           if (shareDiff > 0.01) {
             result.valueMismatch.push({
               conditionId: onChainPos.conditionId,
@@ -180,18 +181,24 @@ export class ReconciliationService {
             outcome: dbAgg.outcomeName || "Unknown",
             databaseShares: dbAgg.totalSize,
             databaseValue: dbAgg.databaseValue,
-            issue: "Position in database but not found on Polymarket (may be resolved)",
+            issue:
+              "Position in database but not found on Polymarket (may be resolved)",
           });
         }
       }
 
       // Calculate totals
-      result.summary.totalOnChain = result.summary.walletBalance + result.summary.onChainValue;
-      result.summary.totalDatabase = result.summary.walletBalance + result.summary.databaseValue;
-      result.summary.discrepancy = result.summary.totalOnChain - result.summary.totalDatabase;
+      result.summary.totalOnChain =
+        result.summary.walletBalance + result.summary.onChainValue;
+      result.summary.totalDatabase =
+        result.summary.walletBalance + result.summary.databaseValue;
+      result.summary.discrepancy =
+        result.summary.totalOnChain - result.summary.totalDatabase;
 
-      console.log(`[Reconciliation] Complete: ${result.matched} matched, ${result.missingInDb.length} missing in DB, ${result.missingOnChain.length} missing on-chain`);
-      
+      console.log(
+        `[Reconciliation] Complete: ${result.matched} matched, ${result.missingInDb.length} missing in DB, ${result.missingOnChain.length} missing on-chain`,
+      );
+
       return result;
     } catch (error) {
       console.error("[Reconciliation] Error:", error);
@@ -214,10 +221,15 @@ export class ReconciliationService {
       try {
         // Importing is only safe if we have exactly 1 active watched address (otherwise attribution is ambiguous)
         const { watchedAddresses } = await import("../db/schema.js");
-        const activeAddrs = await db.select().from(watchedAddresses).where(eq(watchedAddresses.isActive, true));
-        
+        const activeAddrs = await db
+          .select()
+          .from(watchedAddresses)
+          .where(eq(watchedAddresses.isActive, true));
+
         if (activeAddrs.length !== 1) {
-          result.errors.push(`Cannot import ${missing.title}: ambiguous attribution (${activeAddrs.length} active watched addresses)`);
+          result.errors.push(
+            `Cannot import ${missing.title}: ambiguous attribution (${activeAddrs.length} active watched addresses)`,
+          );
           continue;
         }
 
@@ -232,14 +244,20 @@ export class ReconciliationService {
           size: String(missing.onChainShares || 0),
           averageEntryPrice: "0", // Unknown - will be marked
           totalCost: "0", // Unknown
-          lastPrice: String((missing.onChainValue || 0) / (missing.onChainShares || 1)),
+          lastPrice: String(
+            (missing.onChainValue || 0) / (missing.onChainShares || 1),
+          ),
           isOpen: true,
         });
-        
+
         result.imported++;
-        console.log(`[Reconciliation] Imported missing position: ${missing.title}`);
+        console.log(
+          `[Reconciliation] Imported missing position: ${missing.title}`,
+        );
       } catch (error: any) {
-        result.errors.push(`Failed to import ${missing.title}: ${error.message}`);
+        result.errors.push(
+          `Failed to import ${missing.title}: ${error.message}`,
+        );
       }
     }
 
@@ -247,7 +265,9 @@ export class ReconciliationService {
     for (const missing of reconcileResult.missingOnChain) {
       try {
         if (!missing.outcomeId) {
-          result.errors.push(`Cannot close ${missing.title}: missing outcomeId (unsafe)`);
+          result.errors.push(
+            `Cannot close ${missing.title}: missing outcomeId (unsafe)`,
+          );
           continue;
         }
 
@@ -262,14 +282,16 @@ export class ReconciliationService {
             and(
               eq(positions.isOpen, true),
               eq(positions.marketId, missing.conditionId),
-              eq(positions.outcomeId, missing.outcomeId)
-            )
+              eq(positions.outcomeId, missing.outcomeId),
+            ),
           );
-        
+
         result.closed++;
         console.log(`[Reconciliation] Closed stale position: ${missing.title}`);
       } catch (error: any) {
-        result.errors.push(`Failed to close ${missing.title}: ${error.message}`);
+        result.errors.push(
+          `Failed to close ${missing.title}: ${error.message}`,
+        );
       }
     }
 
@@ -289,12 +311,18 @@ export class ReconciliationService {
     errors: string[];
   }> {
     const reconcileResult = await this.reconcile();
-    const result = { closed: 0, missingOnChain: reconcileResult.missingOnChain.length, errors: [] as string[] };
+    const result = {
+      closed: 0,
+      missingOnChain: reconcileResult.missingOnChain.length,
+      errors: [] as string[],
+    };
 
     for (const missing of reconcileResult.missingOnChain) {
       try {
         if (!missing.outcomeId) {
-          result.errors.push(`Cannot close ${missing.title}: missing outcomeId (unsafe)`);
+          result.errors.push(
+            `Cannot close ${missing.title}: missing outcomeId (unsafe)`,
+          );
           continue;
         }
 
@@ -309,13 +337,15 @@ export class ReconciliationService {
             and(
               eq(positions.isOpen, true),
               eq(positions.marketId, missing.conditionId),
-              eq(positions.outcomeId, missing.outcomeId)
-            )
+              eq(positions.outcomeId, missing.outcomeId),
+            ),
           );
 
         result.closed++;
       } catch (error: any) {
-        result.errors.push(`Failed to close ${missing.title}: ${error.message}`);
+        result.errors.push(
+          `Failed to close ${missing.title}: ${error.message}`,
+        );
       }
     }
 

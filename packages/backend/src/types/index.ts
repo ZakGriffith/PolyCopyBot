@@ -86,7 +86,7 @@ export const PolymarketMarketSchema = z.object({
       token_id: z.string(),
       outcome: z.string(),
       price: z.string().optional(),
-    })
+    }),
   ),
   minimum_order_size: z.string().optional(),
   minimum_tick_size: z.string().optional(),
@@ -143,17 +143,14 @@ export const WatchedAddressInputSchema = z.object({
     .string()
     .min(2)
     .max(66)
-    .refine(
-      (val) => {
-        // If starts with 0x, must be valid hex
-        if (val.startsWith("0x")) {
-          return /^0x[a-fA-F0-9]+$/.test(val) && val.length >= 10;
-        }
-        // Otherwise, allow alphanumeric usernames (with some special chars)
-        return /^[a-zA-Z0-9_.-]+$/.test(val);
-      },
-      "Must be a valid Ethereum address (0x...) or Polymarket username"
-    ),
+    .refine((val) => {
+      // If starts with 0x, must be valid hex
+      if (val.startsWith("0x")) {
+        return /^0x[a-fA-F0-9]+$/.test(val) && val.length >= 10;
+      }
+      // Otherwise, allow alphanumeric usernames (with some special chars)
+      return /^[a-zA-Z0-9_.-]+$/.test(val);
+    }, "Must be a valid Ethereum address (0x...) or Polymarket username"),
   label: z.string().max(255).optional(),
   executionEnabled: z.boolean().optional().default(true),
   percentScale: z.coerce.number().min(1).max(100).optional().default(100),
@@ -162,7 +159,12 @@ export const WatchedAddressInputSchema = z.object({
   mirrorWhaleUsdPercentOverride: z
     .union([z.coerce.number().min(0).max(200), z.null()])
     .optional(),
-  priceDeviationThreshold: z.coerce.number().min(0).max(100).optional().default(2),
+  priceDeviationThreshold: z.coerce
+    .number()
+    .min(0)
+    .max(100)
+    .optional()
+    .default(2),
 });
 export type WatchedAddressInput = z.infer<typeof WatchedAddressInputSchema>;
 
@@ -199,7 +201,10 @@ export const SystemSettingsSchema = z.object({
   buyEnabled: z.boolean(),
   buyTargetSpendUsd: z.number().min(0).max(1000),
   buyMaxAgeSeconds: z.number().min(5).max(600),
-  buyMinExpiryMinutes: z.number().min(0).max(60 * 24 * 30), // up to 30 days
+  buyMinExpiryMinutes: z
+    .number()
+    .min(0)
+    .max(60 * 24 * 30), // up to 30 days
   allowMarketSports: z.boolean(),
   allowMarketCrypto: z.boolean(),
   allowMarketPolitics: z.boolean(),
@@ -210,8 +215,16 @@ export const SystemSettingsSchema = z.object({
   takeProfitThresholdPct: z.number().min(0).max(1000),
   takeProfitMinSellPercent: z.number().min(0).max(100),
   // Sizing modes (for testing)
-  buySizingMode: z.enum(["TARGET_SPEND", "MIRROR_WHALE_SIZE", "MIRROR_WHALE_USD_PERCENT"]),
-  sellSizingMode: z.enum(["PROPORTIONAL", "MIRROR_WHALE_SIZE", "MIRROR_WHALE_USD_PERCENT"]),
+  buySizingMode: z.enum([
+    "TARGET_SPEND",
+    "MIRROR_WHALE_SIZE",
+    "MIRROR_WHALE_USD_PERCENT",
+  ]),
+  sellSizingMode: z.enum([
+    "PROPORTIONAL",
+    "MIRROR_WHALE_SIZE",
+    "MIRROR_WHALE_USD_PERCENT",
+  ]),
   // Percent of whale USD notional to mirror when using MIRROR_WHALE_USD_PERCENT
   mirrorWhaleUsdPercent: z.number().min(0).max(200),
   // Testing / override knobs
@@ -245,7 +258,7 @@ export const TradeFilterSchema = z.object({
   streamOnly: z
     .union([z.literal("true"), z.literal("false"), z.boolean()])
     .optional()
-    .transform((v) => (v === true || v === "true")),
+    .transform((v) => v === true || v === "true"),
 });
 export type TradeFilter = z.infer<typeof TradeFilterSchema>;
 
@@ -258,7 +271,7 @@ export function toDecimal(value: string | number | Decimal): Decimal {
 
 export function calculatePercentScaledSize(
   sourceSize: string,
-  percentScale: number
+  percentScale: number,
 ): string {
   const size = new Decimal(sourceSize);
   const scale = new Decimal(percentScale).dividedBy(100);
@@ -267,12 +280,12 @@ export function calculatePercentScaledSize(
 
 /**
  * Balance-based position sizing for copy trading
- * 
+ *
  * Rules:
  * - Trade size = tradePercent% of available balance
  * - Minimum $1 (Polymarket floor)
  * - Check against market exposure cap separately
- * 
+ *
  * @param availableBalance - Current available balance in USD
  * @param tradePercent - Percentage of balance to risk per trade (e.g., 2)
  * @param sourcePrice - Price per share
@@ -281,29 +294,29 @@ export function calculatePercentScaledSize(
 export function calculateBalanceBasedSize(
   availableBalance: string | number,
   tradePercent: number,
-  sourcePrice: string
+  sourcePrice: string,
 ): { copySize: string; copyCostUsd: string } {
   const balance = new Decimal(availableBalance);
   const price = new Decimal(sourcePrice);
   const percent = new Decimal(tradePercent).dividedBy(100);
-  
+
   const MIN_TRADE = new Decimal(1); // Polymarket minimum ~$1
-  
+
   // Calculate trade cost as percentage of balance
   let copyCost = balance.times(percent);
-  
+
   // Enforce minimum
   if (copyCost.lessThan(MIN_TRADE)) {
     copyCost = MIN_TRADE;
   }
-  
+
   // Calculate size from cost and price
   if (price.isZero()) {
     return { copySize: "0", copyCostUsd: "0" };
   }
-  
+
   const copySize = copyCost.dividedBy(price);
-  
+
   return {
     copySize: copySize.toFixed(8),
     copyCostUsd: copyCost.toFixed(2),
@@ -312,7 +325,7 @@ export function calculateBalanceBasedSize(
 
 /**
  * Check if adding a trade would exceed market exposure limit
- * 
+ *
  * @param currentMarketExposure - Current total cost in this market
  * @param proposedTradeCost - Cost of the new trade
  * @param availableBalance - Current available balance
@@ -323,16 +336,16 @@ export function checkMarketExposure(
   currentMarketExposure: string | number,
   proposedTradeCost: string | number,
   availableBalance: string | number,
-  maxMarketPercent: number
+  maxMarketPercent: number,
 ): { allowed: boolean; maxAdditional: string; reason?: string } {
   const current = new Decimal(currentMarketExposure);
   const proposed = new Decimal(proposedTradeCost);
   const balance = new Decimal(availableBalance);
   const maxPercent = new Decimal(maxMarketPercent).dividedBy(100);
-  
+
   const maxExposure = balance.times(maxPercent);
   const afterTrade = current.plus(proposed);
-  
+
   if (afterTrade.greaterThan(maxExposure)) {
     const remaining = maxExposure.minus(current);
     if (remaining.lessThanOrEqualTo(0)) {
@@ -348,7 +361,7 @@ export function checkMarketExposure(
       reason: `Reduced to ${remaining.toFixed(2)} to stay within ${maxMarketPercent}% market limit`,
     };
   }
-  
+
   return {
     allowed: true,
     maxAdditional: proposed.toFixed(2),
@@ -357,32 +370,32 @@ export function checkMarketExposure(
 
 /**
  * Smart BUY scaling for copy trading with limited capital
- * 
+ *
  * Rules:
  * - Source buy ≤ $3: Copy exact amount
  * - Source buy > $3: Logarithmic scale, max $5
- * 
+ *
  * The logarithmic formula ensures:
  * - $3 → $3.00 (exact)
  * - $10 → ~$3.50
  * - $30 → ~$4.00
  * - $100 → ~$4.50
  * - $1,000+ → $5.00 (max)
- * 
+ *
  * @deprecated Use calculateBalanceBasedSize for percentage-based sizing
  */
 export function calculateSmartBuySize(
   sourceCostUsd: string,
-  sourcePrice: string
+  sourcePrice: string,
 ): { copySize: string; copyCostUsd: string } {
   const cost = new Decimal(sourceCostUsd);
   const price = new Decimal(sourcePrice);
-  
+
   const MIN_THRESHOLD = new Decimal(3);
   const MAX_COPY = new Decimal(5);
-  
+
   let copyCost: Decimal;
-  
+
   if (cost.lessThanOrEqualTo(MIN_THRESHOLD)) {
     // Small trades: copy exact amount
     copyCost = cost;
@@ -392,19 +405,19 @@ export function calculateSmartBuySize(
     // This gives a smooth curve from $3 at the threshold to $5 at ~$300+
     const logFactor = Decimal.log10(cost.dividedBy(MIN_THRESHOLD));
     copyCost = MIN_THRESHOLD.plus(new Decimal(2).times(logFactor));
-    
+
     // Cap at max
     if (copyCost.greaterThan(MAX_COPY)) {
       copyCost = MAX_COPY;
     }
   }
-  
+
   // Calculate how many shares this buys at the source price
   // copySize = copyCost / price
-  const copySize = price.greaterThan(0) 
+  const copySize = price.greaterThan(0)
     ? copyCost.dividedBy(price).toFixed(8)
     : "0";
-  
+
   return {
     copySize,
     copyCostUsd: copyCost.toFixed(2),
@@ -414,8 +427,12 @@ export function calculateSmartBuySize(
 export function calculatePriceDeviation(
   sourcePrice: string,
   currentPrice: string,
-  side: TradeSide = "BUY"
-): { deviation: string; isUnfavorable: boolean; direction: "up" | "down" | "none" } {
+  side: TradeSide = "BUY",
+): {
+  deviation: string;
+  isUnfavorable: boolean;
+  direction: "up" | "down" | "none";
+} {
   const source = new Decimal(sourcePrice);
   const current = new Decimal(currentPrice);
 
@@ -425,18 +442,19 @@ export function calculatePriceDeviation(
 
   // Calculate raw deviation (positive = price went up, negative = price went down)
   const rawDeviation = current.minus(source).dividedBy(source).times(100);
-  const direction: "up" | "down" | "none" = rawDeviation.greaterThan(0) 
-    ? "up" 
-    : rawDeviation.lessThan(0) 
-      ? "down" 
+  const direction: "up" | "down" | "none" = rawDeviation.greaterThan(0)
+    ? "up"
+    : rawDeviation.lessThan(0)
+      ? "down"
       : "none";
 
   // Determine if unfavorable based on trade side:
   // - BUY: unfavorable if price went UP (we pay more)
   // - SELL: unfavorable if price went DOWN (we receive less)
-  const isUnfavorable = side === "BUY" 
-    ? rawDeviation.greaterThan(0)  // Price up = bad for buyer
-    : rawDeviation.lessThan(0);    // Price down = bad for seller
+  const isUnfavorable =
+    side === "BUY"
+      ? rawDeviation.greaterThan(0) // Price up = bad for buyer
+      : rawDeviation.lessThan(0); // Price down = bad for seller
 
   return {
     deviation: rawDeviation.abs().toFixed(6),
@@ -489,4 +507,3 @@ export interface WatchAddressJob {
   watchedAddressId: string;
   address: string;
 }
-

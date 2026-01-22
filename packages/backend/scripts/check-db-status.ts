@@ -1,5 +1,10 @@
 import { db } from "../src/db/index.js";
-import { observedTrades, executedTrades, skippedTrades, tradeArchive } from "../src/db/schema.js";
+import {
+  observedTrades,
+  executedTrades,
+  skippedTrades,
+  tradeArchive,
+} from "../src/db/schema.js";
 import { count, min, max } from "drizzle-orm";
 
 async function check() {
@@ -19,7 +24,7 @@ async function check() {
     "| Range:",
     obsStats[0].minDate?.toISOString() ?? "N/A",
     "to",
-    obsStats[0].maxDate?.toISOString() ?? "N/A"
+    obsStats[0].maxDate?.toISOString() ?? "N/A",
   );
 
   // Executed trades
@@ -36,7 +41,7 @@ async function check() {
     "| Range:",
     execStats[0].minDate?.toISOString() ?? "N/A",
     "to",
-    execStats[0].maxDate?.toISOString() ?? "N/A"
+    execStats[0].maxDate?.toISOString() ?? "N/A",
   );
 
   // Skipped trades
@@ -53,7 +58,7 @@ async function check() {
     "| Range:",
     skipStats[0].minDate?.toISOString() ?? "N/A",
     "to",
-    skipStats[0].maxDate?.toISOString() ?? "N/A"
+    skipStats[0].maxDate?.toISOString() ?? "N/A",
   );
 
   // Archive trades
@@ -70,7 +75,7 @@ async function check() {
     "| Range:",
     archiveStats[0].minDate?.toISOString() ?? "N/A",
     "to",
-    archiveStats[0].maxDate?.toISOString() ?? "N/A"
+    archiveStats[0].maxDate?.toISOString() ?? "N/A",
   );
 
   process.exit(0);

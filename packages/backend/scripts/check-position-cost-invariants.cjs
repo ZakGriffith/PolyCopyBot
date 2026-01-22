@@ -14,13 +14,15 @@ if (!DATABASE_URL) throw new Error("DATABASE_URL is required");
 async function main() {
   const sql = postgres(DATABASE_URL, { max: 1 });
   try {
-    const sys = await (await fetch("http://localhost:3001/api/system/status")).json();
+    const sys = await (
+      await fetch("http://localhost:3001/api/system/status")
+    ).json();
     const openCostApi = Number(sys?.data?.globalPnl?.openPositionsCost || 0);
 
     const rows = await sql.unsafe(
       "select id, watched_address_id, market_id, outcome_id, " +
         "size::numeric as size, average_entry_price::numeric as avg, total_cost::numeric as cost " +
-        "from positions where is_open = true"
+        "from positions where is_open = true",
     );
 
     let sumCost = 0;
@@ -65,8 +67,7 @@ async function main() {
   }
 }
 
-main().catch(err => {
+main().catch((err) => {
   console.error(err);
   process.exit(1);
 });
-

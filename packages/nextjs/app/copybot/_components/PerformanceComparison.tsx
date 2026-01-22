@@ -1,22 +1,9 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-  Cell,
-  PieChart,
-  Pie,
-} from "recharts";
-import { ArrowPathIcon, ExclamationTriangleIcon, CheckCircleIcon } from "@heroicons/react/24/outline";
-
+import { useEffect, useState } from "react";
 import { API_URL } from "../_utils/apiUrl";
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { ArrowPathIcon, CheckCircleIcon, ExclamationTriangleIcon } from "@heroicons/react/24/outline";
 
 interface AddressComparison {
   address: {
@@ -95,7 +82,7 @@ export function PerformanceComparison() {
       } else {
         setError(result.error || "Failed to load data");
       }
-    } catch (err) {
+    } catch {
       setError("Network error loading performance data");
     } finally {
       setIsLoading(false);
@@ -125,7 +112,7 @@ export function PerformanceComparison() {
   }
 
   // Prepare chart data
-  const pnlComparisonData = data.addresses.map((addr) => ({
+  const pnlComparisonData = data.addresses.map(addr => ({
     name: addr.address.label || addr.address.address.slice(0, 10) + "...",
     fullName: addr.address.label || addr.address.address,
     whalePnl: parseFloat(addr.whale.estimatedPnl.toFixed(2)),
@@ -134,7 +121,7 @@ export function PerformanceComparison() {
     id: addr.address.id,
   }));
 
-  const executionData = data.addresses.map((addr) => ({
+  const executionData = data.addresses.map(addr => ({
     name: addr.address.label || addr.address.address.slice(0, 10) + "...",
     observed: addr.whale.totalObserved,
     executed: addr.us.matchedCount,
@@ -143,13 +130,11 @@ export function PerformanceComparison() {
     id: addr.address.id,
   }));
 
-  const selectedData = selectedAddress
-    ? data.addresses.find((a) => a.address.id === selectedAddress)
-    : null;
+  const selectedData = selectedAddress ? data.addresses.find(a => a.address.id === selectedAddress) : null;
 
   // Aggregate skip reasons across all addresses
   const allSkipReasons: Record<string, number> = {};
-  data.addresses.forEach((addr) => {
+  data.addresses.forEach(addr => {
     Object.entries(addr.missed.skippedByReason).forEach(([reason, count]) => {
       allSkipReasons[reason] = (allSkipReasons[reason] || 0) + count;
     });
@@ -180,7 +165,9 @@ export function PerformanceComparison() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-slate-800/50 rounded-lg p-4">
           <div className="text-slate-400 text-sm">Whale Est. P/L</div>
-          <div className={`text-xl font-bold ${data.aggregate.totalWhaleEstimatedPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+          <div
+            className={`text-xl font-bold ${data.aggregate.totalWhaleEstimatedPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}
+          >
             {formatUsd(data.aggregate.totalWhaleEstimatedPnl)}
           </div>
         </div>
@@ -192,15 +179,11 @@ export function PerformanceComparison() {
         </div>
         <div className="bg-slate-800/50 rounded-lg p-4">
           <div className="text-slate-400 text-sm">Missed Profit</div>
-          <div className="text-xl font-bold text-amber-400">
-            ${data.aggregate.totalMissedProfit.toFixed(2)}
-          </div>
+          <div className="text-xl font-bold text-amber-400">${data.aggregate.totalMissedProfit.toFixed(2)}</div>
         </div>
         <div className="bg-slate-800/50 rounded-lg p-4">
           <div className="text-slate-400 text-sm">Execution Rate</div>
-          <div className="text-xl font-bold text-indigo-400">
-            {formatPercent(data.aggregate.overallExecutionRate)}
-          </div>
+          <div className="text-xl font-bold text-indigo-400">{formatPercent(data.aggregate.overallExecutionRate)}</div>
         </div>
       </div>
 
@@ -211,11 +194,11 @@ export function PerformanceComparison() {
           <BarChart data={pnlComparisonData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
             <XAxis dataKey="name" stroke="#9ca3af" tick={{ fill: "#9ca3af", fontSize: 12 }} />
-            <YAxis stroke="#9ca3af" tick={{ fill: "#9ca3af" }} tickFormatter={(v) => `$${v}`} />
+            <YAxis stroke="#9ca3af" tick={{ fill: "#9ca3af" }} tickFormatter={v => `$${v}`} />
             <Tooltip
               contentStyle={{ backgroundColor: "#1e293b", border: "1px solid #475569", borderRadius: "8px" }}
               labelStyle={{ color: "#f1f5f9" }}
-              formatter={(value: number, name: string) => [formatUsd(value), name]}
+              formatter={(value: number | undefined, name: string | undefined) => [formatUsd(value ?? 0), name ?? ""]}
             />
             <Legend />
             <Bar dataKey="whalePnl" name="Whale Est. P/L" fill="#06b6d4" radius={[4, 4, 0, 0]} />
@@ -254,10 +237,7 @@ export function PerformanceComparison() {
             <div className="space-y-3">
               {skipReasonData.map((reason, idx) => (
                 <div key={reason.name} className="flex items-center gap-3">
-                  <div
-                    className="w-3 h-3 rounded-full"
-                    style={{ backgroundColor: COLORS[idx % COLORS.length] }}
-                  />
+                  <div className="w-3 h-3 rounded-full" style={{ backgroundColor: COLORS[idx % COLORS.length] }} />
                   <div className="flex-1">
                     <div className="flex justify-between text-sm">
                       <span className="text-slate-300">{reason.name}</span>
@@ -267,7 +247,7 @@ export function PerformanceComparison() {
                       <div
                         className="h-full rounded-full transition-all"
                         style={{
-                          width: `${(reason.value / Math.max(...skipReasonData.map((r) => r.value))) * 100}%`,
+                          width: `${(reason.value / Math.max(...skipReasonData.map(r => r.value))) * 100}%`,
                           backgroundColor: COLORS[idx % COLORS.length],
                         }}
                       />
@@ -285,7 +265,7 @@ export function PerformanceComparison() {
         <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-6">
           <h3 className="text-lg font-semibold text-white mb-4">Address Details</h3>
           <div className="space-y-2 max-h-[300px] overflow-y-auto">
-            {data.addresses.map((addr) => (
+            {data.addresses.map(addr => (
               <button
                 key={addr.address.id}
                 onClick={() => setSelectedAddress(selectedAddress === addr.address.id ? null : addr.address.id)}
@@ -308,9 +288,7 @@ export function PerformanceComparison() {
                     <div className={addr.us.totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}>
                       {formatUsd(addr.us.totalPnl)}
                     </div>
-                    <div className="text-xs text-slate-400">
-                      vs whale {formatUsd(addr.whale.estimatedPnl)}
-                    </div>
+                    <div className="text-xs text-slate-400">vs whale {formatUsd(addr.whale.estimatedPnl)}</div>
                   </div>
                 </div>
               </button>
@@ -328,25 +306,25 @@ export function PerformanceComparison() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
             <div>
               <div className="text-slate-400 text-sm">Whale BUY Win Rate</div>
-              <div className="text-lg font-bold text-cyan-400">
-                {formatPercent(selectedData.whale.buyWinRate)}
-              </div>
+              <div className="text-lg font-bold text-cyan-400">{formatPercent(selectedData.whale.buyWinRate)}</div>
             </div>
             <div>
               <div className="text-slate-400 text-sm">Whale SELL Win Rate</div>
-              <div className="text-lg font-bold text-emerald-400">
-                {formatPercent(selectedData.whale.sellWinRate)}
-              </div>
+              <div className="text-lg font-bold text-emerald-400">{formatPercent(selectedData.whale.sellWinRate)}</div>
             </div>
             <div>
               <div className="text-slate-400 text-sm">Our Realized P/L</div>
-              <div className={`text-lg font-bold ${selectedData.us.realizedPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+              <div
+                className={`text-lg font-bold ${selectedData.us.realizedPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}
+              >
                 {formatUsd(selectedData.us.realizedPnl)}
               </div>
             </div>
             <div>
               <div className="text-slate-400 text-sm">Our Unrealized P/L</div>
-              <div className={`text-lg font-bold ${selectedData.us.unrealizedPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+              <div
+                className={`text-lg font-bold ${selectedData.us.unrealizedPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}
+              >
                 {formatUsd(selectedData.us.unrealizedPnl)}
               </div>
             </div>
@@ -360,9 +338,10 @@ export function PerformanceComparison() {
                 <span className="font-semibold">Missed Opportunities</span>
               </div>
               <p className="text-slate-300 text-sm">
-                We skipped <span className="font-bold text-amber-400">{selectedData.missed.profitableSkipped}</span> trades
-                that would have been profitable, missing approximately{" "}
-                <span className="font-bold text-amber-400">${selectedData.missed.missedProfitValue.toFixed(2)}</span> in profit.
+                We skipped <span className="font-bold text-amber-400">{selectedData.missed.profitableSkipped}</span>{" "}
+                trades that would have been profitable, missing approximately{" "}
+                <span className="font-bold text-amber-400">${selectedData.missed.missedProfitValue.toFixed(2)}</span> in
+                profit.
               </p>
               <div className="mt-2 text-xs text-slate-400">
                 Top skip reasons:{" "}
@@ -383,7 +362,8 @@ export function PerformanceComparison() {
                 <span className="font-semibold">Good Performance</span>
               </div>
               <p className="text-slate-300 text-sm mt-1">
-                This address is profitable with a {formatPercent(selectedData.copyEfficiency.executionRate)} execution rate.
+                This address is profitable with a {formatPercent(selectedData.copyEfficiency.executionRate)} execution
+                rate.
               </p>
             </div>
           )}

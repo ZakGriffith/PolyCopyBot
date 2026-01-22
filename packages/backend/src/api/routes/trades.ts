@@ -20,15 +20,24 @@ const app = new Hono();
 
 /**
  * GET /trades/observed
- * Get all observed trades with filtering
+ * Get all observed trades with filtering and execution status
  */
 app.get(
   "/observed",
   zValidator("query", PaginationSchema.merge(TradeFilterSchema)),
   async (c) => {
     try {
-      const { page, limit, watchedAddressId, marketId, side, startDate, endDate, includePaused, streamOnly } =
-        c.req.valid("query");
+      const {
+        page,
+        limit,
+        watchedAddressId,
+        marketId,
+        side,
+        startDate,
+        endDate,
+        includePaused,
+        streamOnly,
+      } = c.req.valid("query");
       const offset = (page - 1) * limit;
 
       // Build conditions
@@ -56,8 +65,10 @@ app.get(
         conditions.push(eq(watchedAddresses.executionEnabled, true));
       }
 
-      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const whereClause =
+        conditions.length > 0 ? and(...conditions) : undefined;
 
+      // Query observed trades with execution status
       const trades = await db
         .select({
           trade: observedTrades,
@@ -68,11 +79,54 @@ app.get(
             proxyWallet: watchedAddresses.proxyWallet,
             executionEnabled: watchedAddresses.executionEnabled,
           },
+          // Execution info (for executed trades)
+          executed: {
+            id: executedTrades.id,
+            executedAt: executedTrades.executedAt,
+            status: executedTrades.status,
+            executionLatencyMs: executedTrades.executionLatencyMs,
+            executedPrice: executedTrades.executedPrice,
+            executedSize: executedTrades.executedSize,
+            requestedSize: executedTrades.requestedSize,
+            totalCost: executedTrades.totalCost,
+            realizedPnl: executedTrades.realizedPnl,
+            slippage: executedTrades.slippage,
+          },
+          // Skip info (for skipped trades)
+          skipped: {
+            id: skippedTrades.id,
+            reason: skippedTrades.reason,
+            createdAt: skippedTrades.createdAt,
+            sourcePrice: skippedTrades.sourcePrice,
+            currentPrice: skippedTrades.currentPrice,
+            priceDeviation: skippedTrades.priceDeviation,
+          },
+          // Intent info (for pending and all trades)
+          intent: {
+            id: executionIntents.id,
+            status: executionIntents.status,
+            createdAt: executionIntents.createdAt,
+            priceAtCreation: executionIntents.priceAtCreation,
+            scaledSize: executionIntents.scaledSize,
+            side: executionIntents.side,
+          },
         })
         .from(observedTrades)
         .leftJoin(
           watchedAddresses,
-          eq(observedTrades.watchedAddressId, watchedAddresses.id)
+          eq(observedTrades.watchedAddressId, watchedAddresses.id),
+        )
+        .leftJoin(
+          executedTrades,
+          eq(observedTrades.id, executedTrades.observedTradeId),
+        )
+        .leftJoin(
+          skippedTrades,
+          eq(observedTrades.id, skippedTrades.observedTradeId),
+        )
+        .leftJoin(
+          executionIntents,
+          eq(observedTrades.id, executionIntents.observedTradeId),
         )
         .where(whereClause)
         .orderBy(desc(observedTrades.executedAt))
@@ -83,17 +137,21 @@ app.get(
       const countResult = await db
         .select({ count: sql<number>`count(*)` })
         .from(observedTrades)
-        .leftJoin(watchedAddresses, eq(observedTrades.watchedAddressId, watchedAddresses.id))
+        .leftJoin(
+          watchedAddresses,
+          eq(observedTrades.watchedAddressId, watchedAddresses.id),
+        )
         .where(whereClause);
 
       // Fetch current prices for P/L calculation
-      const outcomeIds = [...new Set(trades.map(t => t.trade.outcomeId))];
+      const outcomeIds = [...new Set(trades.map((t) => t.trade.outcomeId))];
       const priceMap = new Map<string, number>();
-      
+
       // Batch fetch prices (with error handling for each)
-      const { getPolymarketClient } = await import("../../services/polymarket-client.js");
+      const { getPolymarketClient } =
+        await import("../../services/polymarket-client.js");
       const polymarket = getPolymarketClient();
-      
+
       for (const outcomeId of outcomeIds) {
         try {
           const price = await polymarket.getPrice(outcomeId);
@@ -105,33 +163,158 @@ app.get(
         }
       }
 
-      // Enrich trades with current price and estimated P/L
+      // Enrich trades with current price, P/L, and execution status
       const enrichedTrades = trades.map((t) => {
         const tradePrice = parseFloat(t.trade.price);
         const tradeSize = parseFloat(t.trade.size);
         const currentPrice = priceMap.get(t.trade.outcomeId);
-        
+
         let estimatedPnl: number | null = null;
         let pnlPercent: number | null = null;
-        
+
         if (currentPrice !== undefined) {
           if (t.trade.side === "BUY") {
-            // For BUY: profit if current price > buy price
             estimatedPnl = (currentPrice - tradePrice) * tradeSize;
             pnlPercent = ((currentPrice - tradePrice) / tradePrice) * 100;
           } else {
-            // For SELL: profit if they sold higher than current price
             estimatedPnl = (tradePrice - currentPrice) * tradeSize;
             pnlPercent = ((tradePrice - currentPrice) / tradePrice) * 100;
           }
         }
-        
+
+        // Determine execution status
+        let executionStatus: "executed" | "skipped" | "pending" | "no_action" =
+          "no_action";
+        let skipReason: string | null = null;
+        let detectionDelayMs: number | null = null;
+        let executionDelayMs: number | null = null;
+
+        // Calculate detection delay (whale trade -> our observation)
+        // executedAt = whale's trade time, createdAt = when we observed it
+        const whaleTradeTime = t.trade.executedAt
+          ? new Date(t.trade.executedAt).getTime()
+          : null;
+        const observedTime = t.trade.createdAt
+          ? new Date(t.trade.createdAt).getTime()
+          : null;
+        if (whaleTradeTime && observedTime) {
+          detectionDelayMs = observedTime - whaleTradeTime;
+        }
+
+        if (t.executed?.id) {
+          executionStatus = "executed";
+          // Calculate execution delay (observation -> our execution complete)
+          if (observedTime && t.executed.executedAt) {
+            const ourExecutionTime = new Date(t.executed.executedAt).getTime();
+            executionDelayMs = ourExecutionTime - observedTime;
+          }
+        } else if (t.skipped?.id) {
+          executionStatus = "skipped";
+          skipReason = t.skipped.reason;
+          // For skipped, show time from observation to skip decision
+          if (observedTime && t.skipped.createdAt) {
+            const skipTime = new Date(t.skipped.createdAt).getTime();
+            executionDelayMs = skipTime - observedTime;
+          }
+        } else if (t.intent?.id && t.intent.status === "pending") {
+          executionStatus = "pending";
+        }
+
+        // Price at detection (from execution intent)
+        const priceAtDetection = t.intent?.priceAtCreation
+          ? parseFloat(t.intent.priceAtCreation)
+          : null;
+
+        // Calculate slippage from whale's price to our detection price
+        let detectionSlippage: number | null = null;
+        if (priceAtDetection !== null && tradePrice > 0) {
+          if (t.trade.side === "BUY") {
+            // For BUY: positive slippage = price went up (bad for us)
+            detectionSlippage =
+              ((priceAtDetection - tradePrice) / tradePrice) * 100;
+          } else {
+            // For SELL: positive slippage = price went down (bad for us)
+            detectionSlippage =
+              ((tradePrice - priceAtDetection) / tradePrice) * 100;
+          }
+        }
+
+        // Our executed price (for executed trades)
+        const ourExecutedPrice = t.executed?.executedPrice
+          ? parseFloat(t.executed.executedPrice)
+          : null;
+
+        // Calculate whale vs our executed price difference (for executed trades)
+        let whalePriceDiffPct: number | null = null;
+        if (ourExecutedPrice !== null && tradePrice > 0) {
+          // Simple difference: how much higher/lower was our price vs whale's
+          whalePriceDiffPct =
+            ((ourExecutedPrice - tradePrice) / tradePrice) * 100;
+        }
+
+        // Executed trade details
+        const ourExecutedSize = t.executed?.executedSize
+          ? parseFloat(t.executed.executedSize)
+          : t.executed?.requestedSize
+            ? parseFloat(t.executed.requestedSize)
+            : null;
+        const totalCost = t.executed?.totalCost
+          ? parseFloat(t.executed.totalCost)
+          : null;
+        const realizedPnl = t.executed?.realizedPnl
+          ? parseFloat(t.executed.realizedPnl)
+          : null;
+        const executionLatencyMs = t.executed?.executionLatencyMs ?? null;
+        const executedTradeStatus = t.executed?.status ?? null;
+
+        // Pending intent details
+        const scaledSize = t.intent?.scaledSize
+          ? parseFloat(t.intent.scaledSize)
+          : null;
+        const intentCreatedAt = t.intent?.createdAt ?? null;
+        const intentStatus = t.intent?.status ?? null;
+
+        // Skip details
+        const skipSourcePrice = t.skipped?.sourcePrice
+          ? parseFloat(t.skipped.sourcePrice)
+          : null;
+        const skipCurrentPrice = t.skipped?.currentPrice
+          ? parseFloat(t.skipped.currentPrice)
+          : null;
+        const skipPriceDeviation = t.skipped?.priceDeviation
+          ? parseFloat(t.skipped.priceDeviation)
+          : null;
+
         return {
           ...t.trade,
           watchedAddress: t.address,
           currentPrice: currentPrice ?? null,
           estimatedPnl: estimatedPnl !== null ? estimatedPnl.toFixed(2) : null,
           pnlPercent: pnlPercent !== null ? pnlPercent.toFixed(2) : null,
+          // Execution status info
+          executionStatus,
+          skipReason,
+          detectionDelayMs,
+          executionDelayMs,
+          // Price tracking
+          priceAtDetection,
+          detectionSlippage,
+          // For executed trades
+          ourExecutedPrice,
+          whalePriceDiffPct,
+          ourExecutedSize,
+          totalCost,
+          realizedPnl,
+          executionLatencyMs,
+          executedTradeStatus,
+          // For pending trades
+          scaledSize,
+          intentCreatedAt,
+          intentStatus,
+          // For skipped trades
+          skipSourcePrice,
+          skipCurrentPrice,
+          skipPriceDeviation,
         };
       });
 
@@ -146,12 +329,9 @@ app.get(
       });
     } catch (error) {
       console.error("Error fetching observed trades:", error);
-      return c.json(
-        { success: false, error: "Failed to fetch trades" },
-        500
-      );
+      return c.json({ success: false, error: "Failed to fetch trades" }, 500);
     }
-  }
+  },
 );
 
 /**
@@ -173,7 +353,10 @@ app.get("/observed/:id", async (c) => {
         },
       })
       .from(observedTrades)
-      .leftJoin(watchedAddresses, eq(observedTrades.watchedAddressId, watchedAddresses.id))
+      .leftJoin(
+        watchedAddresses,
+        eq(observedTrades.watchedAddressId, watchedAddresses.id),
+      )
       .where(eq(observedTrades.id, id))
       .limit(1);
 
@@ -190,7 +373,10 @@ app.get("/observed/:id", async (c) => {
     });
   } catch (error) {
     console.error("Error fetching observed trade:", error);
-    return c.json({ success: false, error: "Failed to fetch observed trade" }, 500);
+    return c.json(
+      { success: false, error: "Failed to fetch observed trade" },
+      500,
+    );
   }
 });
 
@@ -203,8 +389,15 @@ app.get(
   zValidator("query", PaginationSchema.merge(TradeFilterSchema)),
   async (c) => {
     try {
-      const { page, limit, watchedAddressId, marketId, side, startDate, endDate } =
-        c.req.valid("query");
+      const {
+        page,
+        limit,
+        watchedAddressId,
+        marketId,
+        side,
+        startDate,
+        endDate,
+      } = c.req.valid("query");
       const offset = (page - 1) * limit;
 
       // Build conditions
@@ -225,7 +418,8 @@ app.get(
         conditions.push(lte(executedTrades.executedAt, endDate));
       }
 
-      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const whereClause =
+        conditions.length > 0 ? and(...conditions) : undefined;
 
       const trades = await db
         .select({
@@ -247,24 +441,25 @@ app.get(
             createdAt: observedTrades.createdAt,
             executedAt: observedTrades.executedAt,
             streamReceivedAt: observedTrades.streamReceivedAt,
+            whalePrice: observedTrades.price,
           },
         })
         .from(executedTrades)
         .leftJoin(
           watchedAddresses,
-          eq(executedTrades.watchedAddressId, watchedAddresses.id)
+          eq(executedTrades.watchedAddressId, watchedAddresses.id),
         )
         .leftJoin(
           positions,
           and(
             eq(executedTrades.watchedAddressId, positions.watchedAddressId),
             eq(executedTrades.marketId, positions.marketId),
-            eq(executedTrades.outcomeId, positions.outcomeId)
-          )
+            eq(executedTrades.outcomeId, positions.outcomeId),
+          ),
         )
         .leftJoin(
           observedTrades,
-          eq(executedTrades.observedTradeId, observedTrades.id)
+          eq(executedTrades.observedTradeId, observedTrades.id),
         )
         .where(whereClause)
         .orderBy(desc(executedTrades.executedAt))
@@ -281,18 +476,35 @@ app.get(
         success: true,
         data: trades.map((t) => {
           // Whale trade time (when the whale executed their trade)
-          const whaleTradeTime = t.observed?.executedAt 
-            ? new Date(t.observed.executedAt).getTime() 
+          const whaleTradeTime = t.observed?.executedAt
+            ? new Date(t.observed.executedAt).getTime()
             : null;
           // Our execution time
-          const ourExecutionTime = t.trade.executedAt 
-            ? new Date(t.trade.executedAt).getTime() 
+          const ourExecutionTime = t.trade.executedAt
+            ? new Date(t.trade.executedAt).getTime()
             : null;
           // Total delay from whale trade to our execution
-          const totalDelayMs = whaleTradeTime && ourExecutionTime
-            ? ourExecutionTime - whaleTradeTime
+          const totalDelayMs =
+            whaleTradeTime && ourExecutionTime
+              ? ourExecutionTime - whaleTradeTime
+              : null;
+
+          // Whale's price and our price comparison
+          const whalePrice = t.observed?.whalePrice
+            ? parseFloat(t.observed.whalePrice)
             : null;
-            
+          const ourPrice = t.trade.executedPrice
+            ? parseFloat(t.trade.executedPrice)
+            : null;
+
+          let whalePriceDiff: number | null = null;
+          let whalePriceDiffPct: number | null = null;
+
+          if (whalePrice !== null && ourPrice !== null && whalePrice > 0) {
+            whalePriceDiff = ourPrice - whalePrice;
+            whalePriceDiffPct = ((ourPrice - whalePrice) / whalePrice) * 100;
+          }
+
           return {
             ...t.trade,
             watchedAddress: t.address,
@@ -314,8 +526,13 @@ app.get(
             // to when we recorded our execution (executed_trades.executed_at).
             signalLatencyMs:
               t.trade.executedAt && t.observed?.createdAt
-                ? new Date(t.trade.executedAt).getTime() - new Date(t.observed.createdAt).getTime()
+                ? new Date(t.trade.executedAt).getTime() -
+                  new Date(t.observed.createdAt).getTime()
                 : null,
+            // Whale vs our price comparison
+            whalePrice,
+            whalePriceDiff,
+            whalePriceDiffPct,
           };
         }),
         pagination: {
@@ -326,12 +543,9 @@ app.get(
       });
     } catch (error) {
       console.error("Error fetching executed trades:", error);
-      return c.json(
-        { success: false, error: "Failed to fetch trades" },
-        500
-      );
+      return c.json({ success: false, error: "Failed to fetch trades" }, 500);
     }
-  }
+  },
 );
 
 /**
@@ -346,8 +560,8 @@ app.get(
       z.object({
         watchedAddressId: z.string().uuid().optional(),
         reason: z.string().optional(),
-      })
-    )
+      }),
+    ),
   ),
   async (c) => {
     try {
@@ -363,7 +577,8 @@ app.get(
         conditions.push(eq(skippedTrades.reason, reason));
       }
 
-      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const whereClause =
+        conditions.length > 0 ? and(...conditions) : undefined;
 
       const trades = await db
         .select({
@@ -388,11 +603,11 @@ app.get(
         .from(skippedTrades)
         .leftJoin(
           watchedAddresses,
-          eq(skippedTrades.watchedAddressId, watchedAddresses.id)
+          eq(skippedTrades.watchedAddressId, watchedAddresses.id),
         )
         .leftJoin(
           observedTrades,
-          eq(skippedTrades.observedTradeId, observedTrades.id)
+          eq(skippedTrades.observedTradeId, observedTrades.id),
         )
         .where(whereClause)
         .orderBy(desc(skippedTrades.createdAt))
@@ -418,16 +633,17 @@ app.get(
         success: true,
         data: trades.map((t) => {
           // Calculate delay from whale trade to skip decision
-          const whaleTradeTime = t.observed?.executedAt 
-            ? new Date(t.observed.executedAt).getTime() 
+          const whaleTradeTime = t.observed?.executedAt
+            ? new Date(t.observed.executedAt).getTime()
             : null;
-          const skipDecisionTime = t.trade.createdAt 
-            ? new Date(t.trade.createdAt).getTime() 
+          const skipDecisionTime = t.trade.createdAt
+            ? new Date(t.trade.createdAt).getTime()
             : null;
-          const attemptDelayMs = whaleTradeTime && skipDecisionTime
-            ? skipDecisionTime - whaleTradeTime
-            : null;
-            
+          const attemptDelayMs =
+            whaleTradeTime && skipDecisionTime
+              ? skipDecisionTime - whaleTradeTime
+              : null;
+
           return {
             ...t.trade,
             watchedAddress: t.address,
@@ -443,17 +659,14 @@ app.get(
         },
         reasonBreakdown: reasonBreakdown.reduce(
           (acc, r) => ({ ...acc, [r.reason]: Number(r.count) }),
-          {} as Record<string, number>
+          {} as Record<string, number>,
         ),
       });
     } catch (error) {
       console.error("Error fetching skipped trades:", error);
-      return c.json(
-        { success: false, error: "Failed to fetch trades" },
-        500
-      );
+      return c.json({ success: false, error: "Failed to fetch trades" }, 500);
     }
-  }
+  },
 );
 
 /**
@@ -468,7 +681,7 @@ app.get(
       days: z.coerce.number().min(1).max(365).optional().default(7),
       limit: z.coerce.number().min(1).max(2000).optional().default(500),
       watchedAddressId: z.string().uuid().optional(),
-    })
+    }),
   ),
   async (c) => {
     try {
@@ -506,18 +719,21 @@ app.get(
         .from(skippedTrades)
         .leftJoin(
           observedTrades,
-          eq(skippedTrades.observedTradeId, observedTrades.id)
+          eq(skippedTrades.observedTradeId, observedTrades.id),
         )
         .leftJoin(
           watchedAddresses,
-          eq(skippedTrades.watchedAddressId, watchedAddresses.id)
+          eq(skippedTrades.watchedAddressId, watchedAddresses.id),
         )
         .where(whereClause)
         .orderBy(desc(skippedTrades.createdAt))
         .limit(limit);
 
       const safeNumber = (value: unknown) => {
-        const n = typeof value === "string" || typeof value === "number" ? Number(value) : NaN;
+        const n =
+          typeof value === "string" || typeof value === "number"
+            ? Number(value)
+            : NaN;
         return Number.isFinite(n) ? n : null;
       };
 
@@ -529,7 +745,8 @@ app.get(
           const skippedAt = row.skipped.createdAt
             ? new Date(row.skipped.createdAt).getTime()
             : null;
-          const latencyMs = observedAt && skippedAt ? skippedAt - observedAt : null;
+          const latencyMs =
+            observedAt && skippedAt ? skippedAt - observedAt : null;
 
           const sourcePrice = safeNumber(row.skipped.sourcePrice);
           const currentPrice = safeNumber(row.skipped.currentPrice);
@@ -578,12 +795,17 @@ app.get(
 
       const percentile = (values: number[], p: number) => {
         if (values.length === 0) return null;
-        const idx = Math.min(values.length - 1, Math.max(0, Math.ceil(p * values.length) - 1));
+        const idx = Math.min(
+          values.length - 1,
+          Math.max(0, Math.ceil(p * values.length) - 1),
+        );
         return values[idx] ?? null;
       };
 
       const avg = (values: number[]) =>
-        values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : null;
+        values.length
+          ? values.reduce((sum, v) => sum + v, 0) / values.length
+          : null;
 
       const summary = {
         windowDays: days,
@@ -613,7 +835,10 @@ app.get(
 
       const fastestMoves = [...withMetrics]
         .filter((row) => row.metrics.deviationPerSec != null)
-        .sort((a, b) => (b.metrics.deviationPerSec ?? 0) - (a.metrics.deviationPerSec ?? 0))
+        .sort(
+          (a, b) =>
+            (b.metrics.deviationPerSec ?? 0) - (a.metrics.deviationPerSec ?? 0),
+        )
         .slice(0, 20);
 
       const slowestLatency = [...withMetrics]
@@ -632,10 +857,10 @@ app.get(
       console.error("Error building price-move report:", error);
       return c.json(
         { success: false, error: "Failed to build price-move report" },
-        500
+        500,
       );
     }
-  }
+  },
 );
 
 /**
@@ -649,8 +874,8 @@ app.get(
     PaginationSchema.merge(
       z.object({
         status: z.string().optional(),
-      })
-    )
+      }),
+    ),
   ),
   async (c) => {
     try {
@@ -662,7 +887,8 @@ app.get(
         conditions.push(eq(executionIntents.status, status));
       }
 
-      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const whereClause =
+        conditions.length > 0 ? and(...conditions) : undefined;
 
       const intents = await db
         .select()
@@ -688,12 +914,9 @@ app.get(
       });
     } catch (error) {
       console.error("Error fetching intents:", error);
-      return c.json(
-        { success: false, error: "Failed to fetch intents" },
-        500
-      );
+      return c.json({ success: false, error: "Failed to fetch intents" }, 500);
     }
-  }
+  },
 );
 
 /**
@@ -767,10 +990,7 @@ app.get("/stats", async (c) => {
     });
   } catch (error) {
     console.error("Error fetching trade stats:", error);
-    return c.json(
-      { success: false, error: "Failed to fetch stats" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to fetch stats" }, 500);
   }
 });
 
@@ -792,15 +1012,17 @@ app.delete("/pending/:id", async (c) => {
       .where(
         and(
           eq(executionIntents.id, id),
-          inArray(executionIntents.status, ["pending", "queued"])
-        )
+          inArray(executionIntents.status, ["pending", "queued"]),
+        ),
       );
 
     // Try to remove from Redis queue if it exists
     try {
       const { Queue } = await import("bullmq");
       const { config } = await import("../../config/index.js");
-      const queue = new Queue("execution", { connection: { url: config.redis.url } });
+      const queue = new Queue("execution", {
+        connection: { url: config.redis.url },
+      });
       const job = await queue.getJob(id);
       if (job) {
         await job.remove();
@@ -813,10 +1035,68 @@ app.delete("/pending/:id", async (c) => {
     return c.json({ success: true, message: "Intent cancelled" });
   } catch (error) {
     console.error("Error cancelling pending intent:", error);
-    return c.json(
-      { success: false, error: "Failed to cancel intent" },
-      500
-    );
+    return c.json({ success: false, error: "Failed to cancel intent" }, 500);
+  }
+});
+
+/**
+ * DELETE /trades/pending/by-observed/:observedTradeId
+ * Cancel a pending/queued execution intent by its observed trade ID
+ */
+app.delete("/pending/by-observed/:observedTradeId", async (c) => {
+  try {
+    const observedTradeId = c.req.param("observedTradeId");
+
+    // Find the intent by observed trade ID
+    const intent = await db
+      .select({ id: executionIntents.id })
+      .from(executionIntents)
+      .where(
+        and(
+          eq(executionIntents.observedTradeId, observedTradeId),
+          inArray(executionIntents.status, ["pending", "queued"]),
+        ),
+      )
+      .limit(1);
+
+    if (!intent[0]) {
+      return c.json(
+        { success: false, error: "No pending intent found for this trade" },
+        404,
+      );
+    }
+
+    const intentId = intent[0].id;
+
+    // Update intent to cancelled status
+    await db
+      .update(executionIntents)
+      .set({
+        status: "cancelled",
+        updatedAt: new Date(),
+      })
+      .where(eq(executionIntents.id, intentId));
+
+    // Try to remove from Redis queue if it exists
+    try {
+      const { Queue } = await import("bullmq");
+      const { config } = await import("../../config/index.js");
+      const queue = new Queue("execution", {
+        connection: { url: config.redis.url },
+      });
+      const job = await queue.getJob(intentId);
+      if (job) {
+        await job.remove();
+      }
+      await queue.close();
+    } catch (e) {
+      // Ignore Redis errors - intent is already cancelled in DB
+    }
+
+    return c.json({ success: true, message: "Intent cancelled" });
+  } catch (error) {
+    console.error("Error cancelling pending intent by observed trade:", error);
+    return c.json({ success: false, error: "Failed to cancel intent" }, 500);
   }
 });
 
@@ -845,7 +1125,9 @@ app.post("/pending/clear-all", async (c) => {
     try {
       const { Queue } = await import("bullmq");
       const { config } = await import("../../config/index.js");
-      const queue = new Queue("execution", { connection: { url: config.redis.url } });
+      const queue = new Queue("execution", {
+        connection: { url: config.redis.url },
+      });
       for (const intent of pendingOrQueued) {
         const job = await queue.getJob(intent.id);
         if (job) {
@@ -857,15 +1139,15 @@ app.post("/pending/clear-all", async (c) => {
       // Ignore Redis errors
     }
 
-    return c.json({ 
-      success: true, 
-      message: `Cancelled ${pendingOrQueued.length} pending/queued intents` 
+    return c.json({
+      success: true,
+      message: `Cancelled ${pendingOrQueued.length} pending/queued intents`,
     });
   } catch (error) {
     console.error("Error clearing pending intents:", error);
     return c.json(
       { success: false, error: "Failed to clear pending intents" },
-      500
+      500,
     );
   }
 });
@@ -874,67 +1156,67 @@ app.post("/pending/clear-all", async (c) => {
  * GET /trades/pending
  * Get pending/queued/executing execution intents that are in-flight
  */
-app.get(
-  "/pending",
-  zValidator("query", PaginationSchema),
-  async (c) => {
-    try {
-      const { page, limit } = c.req.valid("query");
-      const offset = (page - 1) * limit;
+app.get("/pending", zValidator("query", PaginationSchema), async (c) => {
+  try {
+    const { page, limit } = c.req.valid("query");
+    const offset = (page - 1) * limit;
 
-      const intents = await db
-        .select({
-          intent: executionIntents,
-          address: {
-            id: watchedAddresses.id,
-            address: watchedAddresses.address,
-            label: watchedAddresses.label,
-            proxyWallet: watchedAddresses.proxyWallet,
-          },
-          observed: observedTrades,
-        })
-        .from(executionIntents)
-        .leftJoin(
-          watchedAddresses,
-          eq(executionIntents.watchedAddressId, watchedAddresses.id)
-        )
-        .leftJoin(
-          observedTrades,
-          eq(executionIntents.observedTradeId, observedTrades.id)
-        )
-        .where(inArray(executionIntents.status, ["pending", "queued", "executing"]))
-        .orderBy(desc(executionIntents.createdAt))
-        .limit(limit)
-        .offset(offset);
-
-      // Get total count
-      const countResult = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(executionIntents)
-        .where(inArray(executionIntents.status, ["pending", "queued", "executing"]));
-
-      return c.json({
-        success: true,
-        data: intents.map((i) => ({
-          ...i.intent,
-          watchedAddress: i.address,
-          observedTrade: i.observed,
-        })),
-        pagination: {
-          page,
-          limit,
-          total: Number(countResult[0]?.count || 0),
+    const intents = await db
+      .select({
+        intent: executionIntents,
+        address: {
+          id: watchedAddresses.id,
+          address: watchedAddresses.address,
+          label: watchedAddresses.label,
+          proxyWallet: watchedAddresses.proxyWallet,
         },
-      });
-    } catch (error) {
-      console.error("Error fetching pending intents:", error);
-      return c.json(
-        { success: false, error: "Failed to fetch pending intents" },
-        500
+        observed: observedTrades,
+      })
+      .from(executionIntents)
+      .leftJoin(
+        watchedAddresses,
+        eq(executionIntents.watchedAddressId, watchedAddresses.id),
+      )
+      .leftJoin(
+        observedTrades,
+        eq(executionIntents.observedTradeId, observedTrades.id),
+      )
+      .where(
+        inArray(executionIntents.status, ["pending", "queued", "executing"]),
+      )
+      .orderBy(desc(executionIntents.createdAt))
+      .limit(limit)
+      .offset(offset);
+
+    // Get total count
+    const countResult = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(executionIntents)
+      .where(
+        inArray(executionIntents.status, ["pending", "queued", "executing"]),
       );
-    }
+
+    return c.json({
+      success: true,
+      data: intents.map((i) => ({
+        ...i.intent,
+        watchedAddress: i.address,
+        observedTrade: i.observed,
+      })),
+      pagination: {
+        page,
+        limit,
+        total: Number(countResult[0]?.count || 0),
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching pending intents:", error);
+    return c.json(
+      { success: false, error: "Failed to fetch pending intents" },
+      500,
+    );
   }
-);
+});
 
 /**
  * GET /trades/trader-performance
@@ -943,9 +1225,10 @@ app.get(
 app.get("/trader-performance", async (c) => {
   try {
     // Get recent observed trades with P/L data
-    const { getPolymarketClient } = await import("../../services/polymarket-client.js");
+    const { getPolymarketClient } =
+      await import("../../services/polymarket-client.js");
     const polymarket = getPolymarketClient();
-    
+
     // Get all observed trades (last 1000)
     const trades = await db
       .select({
@@ -960,16 +1243,17 @@ app.get("/trader-performance", async (c) => {
       .from(observedTrades)
       .leftJoin(
         watchedAddresses,
-        eq(observedTrades.watchedAddressId, watchedAddresses.id)
+        eq(observedTrades.watchedAddressId, watchedAddresses.id),
       )
       .orderBy(desc(observedTrades.executedAt))
       .limit(1000);
 
     // Get unique outcome IDs and fetch current prices
-    const outcomeIds = [...new Set(trades.map(t => t.trade.outcomeId))];
+    const outcomeIds = [...new Set(trades.map((t) => t.trade.outcomeId))];
     const priceMap = new Map<string, number>();
-    
-    for (const outcomeId of outcomeIds.slice(0, 50)) { // Limit price fetches
+
+    for (const outcomeId of outcomeIds.slice(0, 50)) {
+      // Limit price fetches
       try {
         const price = await polymarket.getPrice(outcomeId);
         if (price !== null) {
@@ -981,23 +1265,26 @@ app.get("/trader-performance", async (c) => {
     }
 
     // Calculate performance per trader
-    const traderStats = new Map<string, {
-      address: string;
-      label: string | null;
-      totalTrades: number;
-      tradesWithPrice: number;
-      buyTrades: number;
-      sellTrades: number;
-      buyWins: number;
-      sellWins: number;
-      totalPnl: number;
-      avgPnlPerTrade: number;
-    }>();
+    const traderStats = new Map<
+      string,
+      {
+        address: string;
+        label: string | null;
+        totalTrades: number;
+        tradesWithPrice: number;
+        buyTrades: number;
+        sellTrades: number;
+        buyWins: number;
+        sellWins: number;
+        totalPnl: number;
+        avgPnlPerTrade: number;
+      }
+    >();
 
     for (const { trade, address } of trades) {
       const traderId = address?.address || "unknown";
       const currentPrice = priceMap.get(trade.outcomeId);
-      
+
       let stats = traderStats.get(traderId);
       if (!stats) {
         stats = {
@@ -1016,7 +1303,7 @@ app.get("/trader-performance", async (c) => {
       }
 
       stats.totalTrades++;
-      
+
       if (trade.side === "BUY") stats.buyTrades++;
       else stats.sellTrades++;
 
@@ -1024,7 +1311,7 @@ app.get("/trader-performance", async (c) => {
         stats.tradesWithPrice++;
         const tradePrice = parseFloat(trade.price);
         const tradeSize = parseFloat(trade.size);
-        
+
         let pnl = 0;
         if (trade.side === "BUY") {
           pnl = (currentPrice - tradePrice) * tradeSize;
@@ -1033,21 +1320,37 @@ app.get("/trader-performance", async (c) => {
           pnl = (tradePrice - currentPrice) * tradeSize;
           if (pnl > 0) stats.sellWins++;
         }
-        
+
         stats.totalPnl += pnl;
       }
     }
 
     // Calculate averages and format response
-    const performance = Array.from(traderStats.values()).map(stats => ({
-      ...stats,
-      avgPnlPerTrade: stats.tradesWithPrice > 0 ? stats.totalPnl / stats.tradesWithPrice : 0,
-      buyWinRate: stats.buyTrades > 0 ? (stats.buyWins / Math.min(stats.buyTrades, stats.tradesWithPrice)) * 100 : 0,
-      sellWinRate: stats.sellTrades > 0 ? (stats.sellWins / Math.min(stats.sellTrades, stats.tradesWithPrice)) * 100 : 0,
-      overallWinRate: stats.tradesWithPrice > 0 
-        ? ((stats.buyWins + stats.sellWins) / stats.tradesWithPrice) * 100 
-        : 0,
-    })).sort((a, b) => b.totalPnl - a.totalPnl);
+    const performance = Array.from(traderStats.values())
+      .map((stats) => ({
+        ...stats,
+        avgPnlPerTrade:
+          stats.tradesWithPrice > 0
+            ? stats.totalPnl / stats.tradesWithPrice
+            : 0,
+        buyWinRate:
+          stats.buyTrades > 0
+            ? (stats.buyWins /
+                Math.min(stats.buyTrades, stats.tradesWithPrice)) *
+              100
+            : 0,
+        sellWinRate:
+          stats.sellTrades > 0
+            ? (stats.sellWins /
+                Math.min(stats.sellTrades, stats.tradesWithPrice)) *
+              100
+            : 0,
+        overallWinRate:
+          stats.tradesWithPrice > 0
+            ? ((stats.buyWins + stats.sellWins) / stats.tradesWithPrice) * 100
+            : 0,
+      }))
+      .sort((a, b) => b.totalPnl - a.totalPnl);
 
     // Calculate aggregate stats
     const aggregate = {
@@ -1055,10 +1358,26 @@ app.get("/trader-performance", async (c) => {
       totalTrades: performance.reduce((sum, p) => sum + p.totalTrades, 0),
       totalBuyTrades: performance.reduce((sum, p) => sum + p.buyTrades, 0),
       totalSellTrades: performance.reduce((sum, p) => sum + p.sellTrades, 0),
-      overallBuyWinRate: performance.reduce((sum, p) => sum + p.buyWins, 0) / 
-        Math.max(1, performance.reduce((sum, p) => sum + Math.min(p.buyTrades, p.tradesWithPrice), 0)) * 100,
-      overallSellWinRate: performance.reduce((sum, p) => sum + p.sellWins, 0) / 
-        Math.max(1, performance.reduce((sum, p) => sum + Math.min(p.sellTrades, p.tradesWithPrice), 0)) * 100,
+      overallBuyWinRate:
+        (performance.reduce((sum, p) => sum + p.buyWins, 0) /
+          Math.max(
+            1,
+            performance.reduce(
+              (sum, p) => sum + Math.min(p.buyTrades, p.tradesWithPrice),
+              0,
+            ),
+          )) *
+        100,
+      overallSellWinRate:
+        (performance.reduce((sum, p) => sum + p.sellWins, 0) /
+          Math.max(
+            1,
+            performance.reduce(
+              (sum, p) => sum + Math.min(p.sellTrades, p.tradesWithPrice),
+              0,
+            ),
+          )) *
+        100,
       totalPnl: performance.reduce((sum, p) => sum + p.totalPnl, 0),
     };
 
@@ -1075,7 +1394,7 @@ app.get("/trader-performance", async (c) => {
     console.error("Error calculating trader performance:", error);
     return c.json(
       { success: false, error: "Failed to calculate trader performance" },
-      500
+      500,
     );
   }
 });
@@ -1093,7 +1412,7 @@ app.get(
       limit: z.coerce.number().min(1).max(5000).optional().default(2000),
       minTrades: z.coerce.number().min(1).max(500).optional().default(5),
       maxAssets: z.coerce.number().min(1).max(500).optional().default(100),
-    })
+    }),
   ),
   async (c) => {
     try {
@@ -1122,9 +1441,13 @@ app.get(
         });
       }
 
-      const uniqueAssets = [...new Set(rows.map((row) => row.assetId))].slice(0, maxAssets);
+      const uniqueAssets = [...new Set(rows.map((row) => row.assetId))].slice(
+        0,
+        maxAssets,
+      );
       const priceMap = new Map<string, number>();
-      const { getPolymarketClient } = await import("../../services/polymarket-client.js");
+      const { getPolymarketClient } =
+        await import("../../services/polymarket-client.js");
       const polymarket = getPolymarketClient();
 
       for (const assetId of uniqueAssets) {
@@ -1209,7 +1532,9 @@ app.get(
         .filter((t) => t.totalTrades >= minTrades)
         .map((t) => ({
           ...t,
-          avgPnlPerTrade: t.tradesWithPrice ? t.totalPnl / t.tradesWithPrice : 0,
+          avgPnlPerTrade: t.tradesWithPrice
+            ? t.totalPnl / t.tradesWithPrice
+            : 0,
           buyWinRate: t.buyTrades
             ? (t.buyWins / Math.min(t.buyTrades, t.tradesWithPrice)) * 100
             : 0,
@@ -1237,9 +1562,15 @@ app.get(
       });
     } catch (error) {
       console.error("Error calculating stream trader performance:", error);
-      return c.json({ success: false, error: "Failed to calculate stream trader performance" }, 500);
+      return c.json(
+        {
+          success: false,
+          error: "Failed to calculate stream trader performance",
+        },
+        500,
+      );
     }
-  }
+  },
 );
 
 /**
@@ -1270,14 +1601,17 @@ app.post(
     z.object({
       trader: z.string().min(3).max(66),
       label: z.string().max(255).optional(),
-    })
+    }),
   ),
   async (c) => {
     try {
       const { trader, label } = c.req.valid("json");
       const normalized = trader.toLowerCase();
       if (!normalized.startsWith("0x")) {
-        return c.json({ success: false, error: "Trader must be a wallet address" }, 400);
+        return c.json(
+          { success: false, error: "Trader must be a wallet address" },
+          400,
+        );
       }
       const [row] = await db
         .insert(streamTraderWatchlist)
@@ -1287,9 +1621,12 @@ app.post(
       return c.json({ success: true, data: row ?? null });
     } catch (error) {
       console.error("Error adding stream watchlist trader:", error);
-      return c.json({ success: false, error: "Failed to add watchlist trader" }, 500);
+      return c.json(
+        { success: false, error: "Failed to add watchlist trader" },
+        500,
+      );
     }
-  }
+  },
 );
 
 /**
@@ -1299,11 +1636,16 @@ app.post(
 app.delete("/stream/watchlist/:trader", async (c) => {
   try {
     const trader = c.req.param("trader").toLowerCase();
-    await db.delete(streamTraderWatchlist).where(eq(streamTraderWatchlist.trader, trader));
+    await db
+      .delete(streamTraderWatchlist)
+      .where(eq(streamTraderWatchlist.trader, trader));
     return c.json({ success: true });
   } catch (error) {
     console.error("Error removing stream watchlist trader:", error);
-    return c.json({ success: false, error: "Failed to remove watchlist trader" }, 500);
+    return c.json(
+      { success: false, error: "Failed to remove watchlist trader" },
+      500,
+    );
   }
 });
 
@@ -1318,7 +1660,7 @@ app.get(
     z.object({
       days: z.coerce.number().min(1).max(365).optional().default(7),
       maxAssets: z.coerce.number().min(1).max(500).optional().default(150),
-    })
+    }),
   ),
   async (c) => {
     try {
@@ -1340,14 +1682,18 @@ app.get(
         .where(
           and(
             gte(streamTrades.executedAt, since),
-            inArray(streamTrades.trader, Array.from(traderSet))
-          )
+            inArray(streamTrades.trader, Array.from(traderSet)),
+          ),
         )
         .orderBy(desc(streamTrades.executedAt));
 
-      const uniqueAssets = [...new Set(trades.map((row) => row.assetId))].slice(0, maxAssets);
+      const uniqueAssets = [...new Set(trades.map((row) => row.assetId))].slice(
+        0,
+        maxAssets,
+      );
       const priceMap = new Map<string, number>();
-      const { getPolymarketClient } = await import("../../services/polymarket-client.js");
+      const { getPolymarketClient } =
+        await import("../../services/polymarket-client.js");
       const polymarket = getPolymarketClient();
 
       for (const assetId of uniqueAssets) {
@@ -1363,7 +1709,10 @@ app.get(
 
       const seriesByTrader = new Map<
         string,
-        Map<string, { date: string; pnl: number; trades: number; tradesWithPrice: number }>
+        Map<
+          string,
+          { date: string; pnl: number; trades: number; tradesWithPrice: number }
+        >
       >();
 
       for (const row of trades) {
@@ -1376,7 +1725,12 @@ app.get(
         }
         const traderSeries = seriesByTrader.get(trader)!;
         if (!traderSeries.has(dateKey)) {
-          traderSeries.set(dateKey, { date: dateKey, pnl: 0, trades: 0, tradesWithPrice: 0 });
+          traderSeries.set(dateKey, {
+            date: dateKey,
+            pnl: 0,
+            trades: 0,
+            tradesWithPrice: 0,
+          });
         }
         const bucket = traderSeries.get(dateKey)!;
         bucket.trades += 1;
@@ -1394,8 +1748,11 @@ app.get(
       }
 
       const traders = watchlist.map((w) => {
-        const seriesMap = seriesByTrader.get(w.trader.toLowerCase()) || new Map();
-        const series = Array.from(seriesMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+        const seriesMap =
+          seriesByTrader.get(w.trader.toLowerCase()) || new Map();
+        const series = Array.from(seriesMap.values()).sort((a, b) =>
+          a.date.localeCompare(b.date),
+        );
         return { trader: w.trader, label: w.label, series };
       });
 
@@ -1405,9 +1762,12 @@ app.get(
       });
     } catch (error) {
       console.error("Error building stream watchlist performance:", error);
-      return c.json({ success: false, error: "Failed to build watchlist performance" }, 500);
+      return c.json(
+        { success: false, error: "Failed to build watchlist performance" },
+        500,
+      );
     }
-  }
+  },
 );
 
 /**
@@ -1422,8 +1782,12 @@ app.get(
     z.object({
       days: z.coerce.number().min(1).max(365).optional().default(30),
       watchedAddressId: z.string().uuid().optional(),
-      includeArchive: z.string().optional().transform((v) => v !== "false").default("true"),
-    })
+      includeArchive: z
+        .string()
+        .optional()
+        .transform((v) => v !== "false")
+        .default("true"),
+    }),
   ),
   async (c) => {
     try {
@@ -1508,6 +1872,10 @@ app.get(
         "Realized_PnL",
         "Execution_Status",
         "Execution_Latency_Ms",
+        // Detection Price Info
+        "Price_At_Detection",
+        "Detection_Slippage_Pct",
+        "Whale_Our_Price_Diff_Pct",
         // Skip Trade Extra Info (if applicable)
         "Skip_Source_Price",
         "Skip_Current_Price",
@@ -1521,10 +1889,13 @@ app.get(
       // =========================================================================
       // PART 1: Current (non-archived) trades
       // =========================================================================
-      
+
       // Build where clause for observed trades
       const whereClause = watchedAddressId
-        ? and(gte(observedTrades.createdAt, since), eq(observedTrades.watchedAddressId, watchedAddressId))
+        ? and(
+            gte(observedTrades.createdAt, since),
+            eq(observedTrades.watchedAddressId, watchedAddressId),
+          )
         : gte(observedTrades.createdAt, since);
 
       // Fetch all observed trades with their related executed/skipped trades
@@ -1540,35 +1911,54 @@ app.get(
           },
         })
         .from(observedTrades)
-        .leftJoin(watchedAddresses, eq(observedTrades.watchedAddressId, watchedAddresses.id))
+        .leftJoin(
+          watchedAddresses,
+          eq(observedTrades.watchedAddressId, watchedAddresses.id),
+        )
         .where(whereClause)
         .orderBy(desc(observedTrades.executedAt));
 
       // Fetch executed trades for these observed trades
       const observedIds = observed.map((o) => o.observed.id);
-      
-      const executed = observedIds.length > 0
-        ? await db
-            .select()
-            .from(executedTrades)
-            .where(inArray(executedTrades.observedTradeId, observedIds))
-        : [];
+
+      const executed =
+        observedIds.length > 0
+          ? await db
+              .select()
+              .from(executedTrades)
+              .where(inArray(executedTrades.observedTradeId, observedIds))
+          : [];
 
       // Fetch skipped trades for these observed trades
-      const skipped = observedIds.length > 0
-        ? await db
-            .select()
-            .from(skippedTrades)
-            .where(inArray(skippedTrades.observedTradeId, observedIds))
-        : [];
+      const skipped =
+        observedIds.length > 0
+          ? await db
+              .select()
+              .from(skippedTrades)
+              .where(inArray(skippedTrades.observedTradeId, observedIds))
+          : [];
+
+      // Fetch execution intents to get priceAtCreation (price at detection)
+      const intents =
+        observedIds.length > 0
+          ? await db
+              .select({
+                observedTradeId: executionIntents.observedTradeId,
+                priceAtCreation: executionIntents.priceAtCreation,
+              })
+              .from(executionIntents)
+              .where(inArray(executionIntents.observedTradeId, observedIds))
+          : [];
 
       // Create lookup maps
       const executedMap = new Map(executed.map((e) => [e.observedTradeId, e]));
       const skippedMap = new Map(skipped.map((s) => [s.observedTradeId, s]));
+      const intentMap = new Map(intents.map((i) => [i.observedTradeId, i]));
 
       for (const { observed: obs, address } of observed) {
         const exec = executedMap.get(obs.id);
         const skip = skippedMap.get(obs.id);
+        const intent = intentMap.get(obs.id);
 
         let botAction = "NO_ACTION";
         if (exec) botAction = "EXECUTED";
@@ -1581,16 +1971,49 @@ app.get(
         let priceDiffAbsolute = "";
         let priceDiffPercent = "";
         let fillRatePercent = "";
+        let whaleOurPriceDiffPct = "";
+
+        const whalePrice = parseFloat(String(obs.price));
 
         if (exec && exec.executedPrice) {
-          const obsPrice = parseFloat(String(obs.price));
+          const obsPrice = whalePrice;
           const execPrice = parseFloat(String(exec.executedPrice));
           const reqSize = parseFloat(String(exec.requestedSize));
-          const execSize = exec.executedSize ? parseFloat(String(exec.executedSize)) : reqSize;
+          const execSize = exec.executedSize
+            ? parseFloat(String(exec.executedSize))
+            : reqSize;
 
           priceDiffAbsolute = (execPrice - obsPrice).toFixed(8);
-          priceDiffPercent = obsPrice > 0 ? (((execPrice - obsPrice) / obsPrice) * 100).toFixed(4) : "";
-          fillRatePercent = reqSize > 0 ? ((execSize / reqSize) * 100).toFixed(2) : "";
+          priceDiffPercent =
+            obsPrice > 0
+              ? (((execPrice - obsPrice) / obsPrice) * 100).toFixed(4)
+              : "";
+          fillRatePercent =
+            reqSize > 0 ? ((execSize / reqSize) * 100).toFixed(2) : "";
+          
+          // Whale vs our executed price difference
+          whaleOurPriceDiffPct = whalePrice > 0
+            ? (((execPrice - whalePrice) / whalePrice) * 100).toFixed(4)
+            : "";
+        }
+
+        // Price at detection (from execution intent)
+        const priceAtDetection = intent?.priceAtCreation
+          ? parseFloat(String(intent.priceAtCreation))
+          : skip?.currentPrice
+            ? parseFloat(String(skip.currentPrice))
+            : null;
+
+        // Detection slippage (from whale's price to detection price)
+        let detectionSlippagePct = "";
+        if (priceAtDetection !== null && whalePrice > 0) {
+          if (obs.side === "BUY") {
+            // For BUY: positive slippage = price went up (bad for us)
+            detectionSlippagePct = (((priceAtDetection - whalePrice) / whalePrice) * 100).toFixed(4);
+          } else {
+            // For SELL: positive slippage = price went down (bad for us)
+            detectionSlippagePct = (((whalePrice - priceAtDetection) / whalePrice) * 100).toFixed(4);
+          }
         }
 
         // Determine mode from orderId pattern for executed trades
@@ -1604,21 +2027,28 @@ app.get(
         }
 
         // Calculate timing delays
-        const whaleTradeTime = obs.executedAt ? new Date(obs.executedAt).getTime() : null;
-        const botRecordedAt = obs.createdAt ? new Date(obs.createdAt).getTime() : null;
-        const botDecisionAt = exec?.createdAt 
-          ? new Date(exec.createdAt).getTime() 
-          : (skip?.createdAt ? new Date(skip.createdAt).getTime() : null);
-        
-        const detectionDelayMs = whaleTradeTime && botRecordedAt 
-          ? botRecordedAt - whaleTradeTime 
+        const whaleTradeTime = obs.executedAt
+          ? new Date(obs.executedAt).getTime()
           : null;
-        const decisionDelayMs = botRecordedAt && botDecisionAt 
-          ? botDecisionAt - botRecordedAt 
+        const botRecordedAt = obs.createdAt
+          ? new Date(obs.createdAt).getTime()
           : null;
-        const totalDelayMs = whaleTradeTime && botDecisionAt 
-          ? botDecisionAt - whaleTradeTime 
-          : null;
+        const botDecisionAt = exec?.createdAt
+          ? new Date(exec.createdAt).getTime()
+          : skip?.createdAt
+            ? new Date(skip.createdAt).getTime()
+            : null;
+
+        const detectionDelayMs =
+          whaleTradeTime && botRecordedAt
+            ? botRecordedAt - whaleTradeTime
+            : null;
+        const decisionDelayMs =
+          botRecordedAt && botDecisionAt ? botDecisionAt - botRecordedAt : null;
+        const totalDelayMs =
+          whaleTradeTime && botDecisionAt
+            ? botDecisionAt - whaleTradeTime
+            : null;
 
         const row = [
           // Archive Info
@@ -1671,6 +2101,10 @@ app.get(
           escapeCSV(exec?.realizedPnl ?? ""),
           escapeCSV(exec?.status ?? ""),
           escapeCSV(exec?.executionLatencyMs ?? ""),
+          // Detection Price Info
+          escapeCSV(priceAtDetection ?? ""),
+          escapeCSV(detectionSlippagePct),
+          escapeCSV(whaleOurPriceDiffPct),
           // Skip Trade Extra Info
           escapeCSV(skip?.sourcePrice ?? ""),
           escapeCSV(skip?.currentPrice ?? ""),
@@ -1703,7 +2137,7 @@ app.get(
           const archiveWhereClause = addressFilter
             ? and(
                 gte(tradeArchive.observedAt, since),
-                eq(tradeArchive.watchedAddress, addressFilter)
+                eq(tradeArchive.watchedAddress, addressFilter),
               )
             : gte(tradeArchive.observedAt, since);
 
@@ -1714,82 +2148,106 @@ app.get(
             .orderBy(desc(tradeArchive.observedAt));
 
           for (const arch of archivedTrades) {
-          // For archived trades, timing info may be limited
-          // botRecordedAt and botDecisionAt were added later, so older archives won't have them
-          const archBotRecordedAt = (arch as any).botRecordedAt;
-          const archBotDecisionAt = (arch as any).botDecisionAt;
-          
-          const archWhaleTime = arch.observedAt ? new Date(arch.observedAt).getTime() : null;
-          const archRecordedTime = archBotRecordedAt ? new Date(archBotRecordedAt).getTime() : null;
-          const archDecisionTime = archBotDecisionAt ? new Date(archBotDecisionAt).getTime() : null;
-          
-          const archDetectionDelay = archWhaleTime && archRecordedTime ? archRecordedTime - archWhaleTime : null;
-          const archDecisionDelay = archRecordedTime && archDecisionTime ? archDecisionTime - archRecordedTime : null;
-          const archTotalDelay = archWhaleTime && archDecisionTime ? archDecisionTime - archWhaleTime : null;
+            // For archived trades, timing info may be limited
+            // botRecordedAt and botDecisionAt were added later, so older archives won't have them
+            const archBotRecordedAt = (arch as any).botRecordedAt;
+            const archBotDecisionAt = (arch as any).botDecisionAt;
 
-          const row = [
-            // Archive Info
-            "true", // Is_Archived
-            escapeCSV(arch.sessionId), // Session_ID
-            // Mode
-            escapeCSV(arch.mode),
-            // Observed Trade Info
-            escapeCSV(arch.observedTradeId),
-            escapeCSV(formatDate(arch.observedAt)),
-            escapeCSV(archBotRecordedAt ? formatDate(archBotRecordedAt) : ""),
-            escapeCSV(archBotDecisionAt ? formatDate(archBotDecisionAt) : ""),
-            escapeCSV(archDetectionDelay ?? ""),
-            escapeCSV(archDecisionDelay ?? ""),
-            escapeCSV(archTotalDelay ?? ""),
-            escapeCSV(arch.sourceTradeId),
-            escapeCSV(arch.watchedAddress),
-            escapeCSV(arch.watchedAddressLabel),
-            "", // Wallet_Execution_Enabled (not stored in archive)
-            escapeCSV(arch.marketId),
-            escapeCSV(arch.marketSlug),
-            escapeCSV(arch.marketQuestion),
-            escapeCSV(arch.outcomeId),
-            escapeCSV(arch.outcomeName),
-            escapeCSV(arch.observedSide),
-            escapeCSV(arch.observedPrice),
-            escapeCSV(arch.observedSize),
-            escapeCSV(arch.observedTotalValue),
-            escapeCSV(formatDate(arch.streamReceivedAt)),
-            escapeCSV(arch.detectionSource),
-            // Bot Action
-            escapeCSV(arch.botAction),
-            escapeCSV(arch.skipReason ?? ""),
-            escapeCSV(arch.skipDetails ? JSON.stringify(arch.skipDetails) : ""),
-            // Executed Trade Info
-            escapeCSV(arch.executedTradeId ?? ""),
-            escapeCSV(arch.executedAt ? formatDate(arch.executedAt) : ""),
-            escapeCSV(arch.orderId ?? ""),
-            escapeCSV(arch.executedSide ?? ""),
-            escapeCSV(arch.requestedPrice ?? ""),
-            escapeCSV(arch.executedPrice ?? ""),
-            escapeCSV(arch.priceDiffAbsolute ?? ""),
-            escapeCSV(arch.priceDiffPercent ?? ""),
-            escapeCSV(arch.requestedSize ?? ""),
-            escapeCSV(arch.executedSize ?? ""),
-            escapeCSV(arch.fillRatePercent ?? ""),
-            escapeCSV(arch.slippage ?? ""),
-            escapeCSV(arch.totalCost ?? ""),
-            escapeCSV(arch.fees ?? ""),
-            escapeCSV(arch.realizedPnl ?? ""),
-            escapeCSV(arch.executionStatus ?? ""),
-            escapeCSV(arch.executionLatencyMs ?? ""),
-            // Skip Trade Extra Info
-            escapeCSV(arch.skipSourcePrice ?? ""),
-            escapeCSV(arch.skipCurrentPrice ?? ""),
-            escapeCSV(arch.skipPriceDeviation ?? ""),
-            escapeCSV(arch.skipThreshold ?? ""),
-          ];
+            const archWhaleTime = arch.observedAt
+              ? new Date(arch.observedAt).getTime()
+              : null;
+            const archRecordedTime = archBotRecordedAt
+              ? new Date(archBotRecordedAt).getTime()
+              : null;
+            const archDecisionTime = archBotDecisionAt
+              ? new Date(archBotDecisionAt).getTime()
+              : null;
 
-          rows.push(row);
-        }
+            const archDetectionDelay =
+              archWhaleTime && archRecordedTime
+                ? archRecordedTime - archWhaleTime
+                : null;
+            const archDecisionDelay =
+              archRecordedTime && archDecisionTime
+                ? archDecisionTime - archRecordedTime
+                : null;
+            const archTotalDelay =
+              archWhaleTime && archDecisionTime
+                ? archDecisionTime - archWhaleTime
+                : null;
+
+            const row = [
+              // Archive Info
+              "true", // Is_Archived
+              escapeCSV(arch.sessionId), // Session_ID
+              // Mode
+              escapeCSV(arch.mode),
+              // Observed Trade Info
+              escapeCSV(arch.observedTradeId),
+              escapeCSV(formatDate(arch.observedAt)),
+              escapeCSV(archBotRecordedAt ? formatDate(archBotRecordedAt) : ""),
+              escapeCSV(archBotDecisionAt ? formatDate(archBotDecisionAt) : ""),
+              escapeCSV(archDetectionDelay ?? ""),
+              escapeCSV(archDecisionDelay ?? ""),
+              escapeCSV(archTotalDelay ?? ""),
+              escapeCSV(arch.sourceTradeId),
+              escapeCSV(arch.watchedAddress),
+              escapeCSV(arch.watchedAddressLabel),
+              "", // Wallet_Execution_Enabled (not stored in archive)
+              escapeCSV(arch.marketId),
+              escapeCSV(arch.marketSlug),
+              escapeCSV(arch.marketQuestion),
+              escapeCSV(arch.outcomeId),
+              escapeCSV(arch.outcomeName),
+              escapeCSV(arch.observedSide),
+              escapeCSV(arch.observedPrice),
+              escapeCSV(arch.observedSize),
+              escapeCSV(arch.observedTotalValue),
+              escapeCSV(formatDate(arch.streamReceivedAt)),
+              escapeCSV(arch.detectionSource),
+              // Bot Action
+              escapeCSV(arch.botAction),
+              escapeCSV(arch.skipReason ?? ""),
+              escapeCSV(
+                arch.skipDetails ? JSON.stringify(arch.skipDetails) : "",
+              ),
+              // Executed Trade Info
+              escapeCSV(arch.executedTradeId ?? ""),
+              escapeCSV(arch.executedAt ? formatDate(arch.executedAt) : ""),
+              escapeCSV(arch.orderId ?? ""),
+              escapeCSV(arch.executedSide ?? ""),
+              escapeCSV(arch.requestedPrice ?? ""),
+              escapeCSV(arch.executedPrice ?? ""),
+              escapeCSV(arch.priceDiffAbsolute ?? ""),
+              escapeCSV(arch.priceDiffPercent ?? ""),
+              escapeCSV(arch.requestedSize ?? ""),
+              escapeCSV(arch.executedSize ?? ""),
+              escapeCSV(arch.fillRatePercent ?? ""),
+              escapeCSV(arch.slippage ?? ""),
+              escapeCSV(arch.totalCost ?? ""),
+              escapeCSV(arch.fees ?? ""),
+              escapeCSV(arch.realizedPnl ?? ""),
+              escapeCSV(arch.executionStatus ?? ""),
+              escapeCSV(arch.executionLatencyMs ?? ""),
+              // Detection Price Info (calculate from available archive data)
+              escapeCSV(arch.skipCurrentPrice ?? ""), // Price_At_Detection - use skip current price as fallback
+              escapeCSV(""), // Detection_Slippage_Pct - not available in archive
+              escapeCSV(arch.priceDiffPercent ?? ""), // Whale_Our_Price_Diff_Pct - use existing price diff
+              // Skip Trade Extra Info
+              escapeCSV(arch.skipSourcePrice ?? ""),
+              escapeCSV(arch.skipCurrentPrice ?? ""),
+              escapeCSV(arch.skipPriceDeviation ?? ""),
+              escapeCSV(arch.skipThreshold ?? ""),
+            ];
+
+            rows.push(row);
+          }
         } catch (archiveError) {
           // Log but don't fail - archive might not exist or be empty
-          console.warn("Warning: Could not fetch archived trades:", archiveError);
+          console.warn(
+            "Warning: Could not fetch archived trades:",
+            archiveError,
+          );
         }
       }
 
@@ -1806,8 +2264,7 @@ app.get(
       console.error("Error exporting trades CSV:", error);
       return c.json({ success: false, error: "Failed to export trades" }, 500);
     }
-  }
+  },
 );
 
 export default app;
-

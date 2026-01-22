@@ -2,19 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-
 import { API_URL } from "../_utils/apiUrl";
-
-// Helper to extract parent event slug from outcome-specific slugs
-// e.g., "crint-aus-gbr-2026-01-03-aus" → "crint-aus-gbr-2026-01-03"
-function getEventSlug(slug: string): string {
-  // Match date pattern YYYY-MM-DD and strip anything after it
-  const dateMatch = slug.match(/^(.+-\d{4}-\d{2}-\d{2})/);
-  if (dateMatch) {
-    return dateMatch[1];
-  }
-  return slug;
-}
 
 interface Position {
   id: string;
@@ -132,18 +120,18 @@ export default function PositionsPage() {
       setIsLoading(false);
     };
     loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter]);
 
   // Calculate unrealized P/L dynamically from positions data
-  const calculatedUnrealizedPnl = openPositionsForPnl
-    .reduce((sum, p) => {
-      const size = parseFloat(p.size);
-      const entryPrice = parseFloat(p.averageEntryPrice);
-      const lastPrice = p.lastPrice ? parseFloat(p.lastPrice) : entryPrice;
-      const cost = parseFloat(p.totalCost);
-      const currentValue = size * lastPrice;
-      return sum + (currentValue - cost);
-    }, 0);
+  const calculatedUnrealizedPnl = openPositionsForPnl.reduce((sum, p) => {
+    const size = parseFloat(p.size);
+    const entryPrice = parseFloat(p.averageEntryPrice);
+    const lastPrice = p.lastPrice ? parseFloat(p.lastPrice) : entryPrice;
+    const cost = parseFloat(p.totalCost);
+    const currentValue = size * lastPrice;
+    return sum + (currentValue - cost);
+  }, 0);
 
   const realizedPnl = parseFloat(summary?.overall.totalRealizedPnl || "0");
   const realizedOpen = parseFloat(summary?.overall.realizedPnlOpen || "0");
@@ -154,7 +142,7 @@ export default function PositionsPage() {
     <div className="min-h-screen bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900">
       <div className="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGRlZnM+PHBhdHRlcm4gaWQ9ImdyaWQiIHdpZHRoPSI2MCIgaGVpZ2h0PSI2MCIgcGF0dGVyblVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHBhdGggZD0iTSAxMCAwIEwgMCAwIDAgMTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0icmdiYSgyNTUsMjU1LDI1NSwwLjAzKSIgc3Ryb2tlLXdpZHRoPSIxIi8+PC9wYXR0ZXJuPjwvZGVmcz48cmVjdCB3aWR0aD0iMTAwJSIgaGVpZ2h0PSIxMDAlIiBmaWxsPSJ1cmwoI2dyaWQpIi8+PC9zdmc+')] opacity-50" />
 
-      <div className="relative max-w-7xl mx-auto px-4 py-8">
+      <div className="relative w-full px-6 py-8">
         {/* Header */}
         <div className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-4">
@@ -168,9 +156,7 @@ export default function PositionsPage() {
             </Link>
             <div>
               <h1 className="text-2xl font-bold text-white">Positions</h1>
-              <p className="text-slate-400 text-sm">
-                Manage and track your copy-traded positions
-              </p>
+              <p className="text-slate-400 text-sm">Manage and track your copy-traded positions</p>
             </div>
           </div>
 
@@ -202,11 +188,7 @@ export default function PositionsPage() {
         <div className="grid grid-cols-2 md:grid-cols-6 gap-4 mb-8">
           <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
             <div className="text-slate-400 text-sm mb-1">Total P/L</div>
-            <div
-              className={`text-2xl font-bold ${
-                totalPnl >= 0 ? "text-emerald-400" : "text-red-400"
-              }`}
-            >
+            <div className={`text-2xl font-bold ${totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
               {totalPnl >= 0 ? "+" : ""}${totalPnl.toFixed(2)}
             </div>
             <div className="mt-1 text-xs text-slate-500">
@@ -241,27 +223,19 @@ export default function PositionsPage() {
           </div>
           <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
             <div className="text-slate-400 text-sm mb-1">Open Positions</div>
-            <div className="text-2xl font-bold text-emerald-400">
-              {summary?.overall.openPositions ?? 0}
-            </div>
-            <div className="mt-1 text-xs text-slate-500">
-              Active bets
-            </div>
+            <div className="text-2xl font-bold text-emerald-400">{summary?.overall.openPositions ?? 0}</div>
+            <div className="mt-1 text-xs text-slate-500">Active bets</div>
           </div>
           <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
             <div className="text-slate-400 text-sm mb-1">Total Invested</div>
             <div className="text-2xl font-bold text-cyan-400">
               ${parseFloat(summary?.overall.totalCost || "0").toFixed(2)}
             </div>
-            <div className="mt-1 text-xs text-slate-500">
-              Capital at risk
-            </div>
+            <div className="mt-1 text-xs text-slate-500">Capital at risk</div>
           </div>
           <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
             <div className="text-slate-400 text-sm mb-1">Closed Positions</div>
-            <div className="text-2xl font-bold text-slate-400">
-              {summary?.overall.closedPositions ?? 0}
-            </div>
+            <div className="text-2xl font-bold text-slate-400">{summary?.overall.closedPositions ?? 0}</div>
             <div className="mt-1 text-xs">
               <span className="text-emerald-400">
                 {positions.filter(p => !p.isOpen && parseFloat(p.realizedPnl) > 0).length} won
@@ -274,19 +248,12 @@ export default function PositionsPage() {
           </div>
           <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4">
             <div className="text-slate-400 text-sm mb-1">ROI</div>
-            <div
-              className={`text-2xl font-bold ${
-                totalPnl >= 0 ? "text-emerald-400" : "text-red-400"
-              }`}
-            >
-              {parseFloat(summary?.overall.totalCost || "0") > 0 
+            <div className={`text-2xl font-bold ${totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+              {parseFloat(summary?.overall.totalCost || "0") > 0
                 ? `${((totalPnl / parseFloat(summary?.overall.totalCost || "1")) * 100).toFixed(1)}%`
-                : "—"
-              }
+                : "—"}
             </div>
-            <div className="mt-1 text-xs text-slate-500">
-              Return on investment
-            </div>
+            <div className="mt-1 text-xs text-slate-500">Return on investment</div>
           </div>
         </div>
 
@@ -296,9 +263,7 @@ export default function PositionsPage() {
             <button
               onClick={() => setFilter("open")}
               className={`px-4 py-2 rounded-md transition-colors flex items-center gap-2 ${
-                filter === "open"
-                  ? "bg-emerald-600 text-white"
-                  : "text-slate-400 hover:text-white"
+                filter === "open" ? "bg-emerald-600 text-white" : "text-slate-400 hover:text-white"
               }`}
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
@@ -307,9 +272,7 @@ export default function PositionsPage() {
             <button
               onClick={() => setFilter("closed")}
               className={`px-4 py-2 rounded-md transition-colors ${
-                filter === "closed"
-                  ? "bg-slate-600 text-white"
-                  : "text-slate-400 hover:text-white"
+                filter === "closed" ? "bg-slate-600 text-white" : "text-slate-400 hover:text-white"
               }`}
             >
               Closed ({summary?.overall.closedPositions ?? 0})
@@ -317,9 +280,7 @@ export default function PositionsPage() {
             <button
               onClick={() => setFilter("all")}
               className={`px-4 py-2 rounded-md transition-colors ${
-                filter === "all"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-white"
+                filter === "all" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-white"
               }`}
             >
               All ({summary?.overall.totalPositions ?? 0})
@@ -339,9 +300,7 @@ export default function PositionsPage() {
               <div className="animate-spin w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full mx-auto" />
             </div>
           ) : positions.length === 0 ? (
-            <div className="p-8 text-center text-slate-500">
-              No positions found
-            </div>
+            <div className="p-8 text-center text-slate-500">No positions found</div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -361,7 +320,7 @@ export default function PositionsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-700/50">
-                  {positions.map((position) => {
+                  {positions.map(position => {
                     const size = parseFloat(position.size);
                     const entryPrice = parseFloat(position.averageEntryPrice);
                     const lastPrice = position.lastPrice ? parseFloat(position.lastPrice) : entryPrice;
@@ -369,7 +328,7 @@ export default function PositionsPage() {
                     const currentValue = size * lastPrice;
                     // For open positions, calculate unrealized P/L from current value vs cost.
                     // For closed positions, show realized P/L so the table sums to the Realized (Closed) total.
-                    const unrealizedPnl = position.isOpen ? (currentValue - cost) : 0;
+                    const unrealizedPnl = position.isOpen ? currentValue - cost : 0;
                     const cumulativeRealizedPnl = parseFloat(position.realizedPnl);
                     const closedSnapshotPnl = (lastPrice - entryPrice) * size;
                     const displayPnl = position.isOpen ? unrealizedPnl : cumulativeRealizedPnl;
@@ -394,89 +353,91 @@ export default function PositionsPage() {
                         ? `${ageDays}d ${ageHours}h`
                         : `${ageHours}h ${ageMinutes}m ${String(ageSeconds).padStart(2, "0")}s`;
 
-                      // Determine row styling based on position status
-                      const rowBgClass = position.isOpen 
-                        ? 'hover:bg-slate-800/30' 
-                        : displayPnl > 0 
-                          ? 'hover:bg-emerald-900/20 bg-emerald-900/10' 
-                          : displayPnl < 0 
-                            ? 'hover:bg-red-900/20 bg-red-900/10' 
-                            : 'hover:bg-slate-800/30 opacity-60';
+                    // Determine row styling based on position status
+                    const rowBgClass = position.isOpen
+                      ? "hover:bg-slate-800/30"
+                      : displayPnl > 0
+                        ? "hover:bg-emerald-900/20 bg-emerald-900/10"
+                        : displayPnl < 0
+                          ? "hover:bg-red-900/20 bg-red-900/10"
+                          : "hover:bg-slate-800/30 opacity-60";
 
-                      return (
+                    return (
                       <tr key={position.id} className={rowBgClass}>
                         <td className="px-4 py-3">
                           <a
-                            href={position.marketSlug 
-                              ? `https://polymarket.com/event/${position.marketSlug}`
-                              : `https://polymarket.com/event?c=${position.marketId}`
+                            href={
+                              position.marketSlug
+                                ? `https://polymarket.com/event/${position.marketSlug}`
+                                : `https://polymarket.com/event?c=${position.marketId}`
                             }
                             target="_blank"
                             rel="noopener noreferrer"
                             className="block max-w-[200px] truncate text-indigo-400 hover:text-indigo-300 hover:underline transition-colors"
                             title={position.marketQuestion || position.marketId}
                           >
-                            {position.marketQuestion || `${position.marketId.slice(0, 10)}...${position.marketId.slice(-6)}`}
+                            {position.marketQuestion ||
+                              `${position.marketId.slice(0, 10)}...${position.marketId.slice(-6)}`}
                           </a>
                         </td>
                         <td className="px-4 py-3">
-                          <span className="font-medium text-white">
-                            {position.outcomeName || "—"}
-                          </span>
+                          <span className="font-medium text-white">{position.outcomeName || "—"}</span>
                         </td>
                         <td className="px-4 py-3">
                           <span className="text-cyan-400 font-mono text-xs">
-                            {position.watchedAddress?.label ||
-                              position.watchedAddress?.address?.slice(0, 8) ||
-                              "—"}
+                            {position.watchedAddress?.label || position.watchedAddress?.address?.slice(0, 8) || "—"}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-right text-white font-mono">
-                          {size.toFixed(2)}
-                        </td>
-                        <td className="px-4 py-3 text-right text-slate-400 font-mono">
-                          ${entryPrice.toFixed(2)}
-                        </td>
+                        <td className="px-4 py-3 text-right text-white font-mono">{size.toFixed(2)}</td>
+                        <td className="px-4 py-3 text-right text-slate-400 font-mono">${entryPrice.toFixed(2)}</td>
                         <td className="px-4 py-3 text-right font-mono">
-                          <span className={lastPrice > entryPrice ? 'text-emerald-400' : lastPrice < entryPrice ? 'text-red-400' : 'text-white'}>
+                          <span
+                            className={
+                              lastPrice > entryPrice
+                                ? "text-emerald-400"
+                                : lastPrice < entryPrice
+                                  ? "text-red-400"
+                                  : "text-white"
+                            }
+                          >
                             ${lastPrice.toFixed(2)}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-right text-slate-400 font-mono">
-                          ${cost.toFixed(2)}
-                        </td>
-                        <td className="px-4 py-3 text-right text-white font-mono">
-                          ${currentValue.toFixed(2)}
-                        </td>
+                        <td className="px-4 py-3 text-right text-slate-400 font-mono">${cost.toFixed(2)}</td>
+                        <td className="px-4 py-3 text-right text-white font-mono">${currentValue.toFixed(2)}</td>
                         <td className="px-4 py-3 text-right">
                           <div
-                            className={`font-mono font-semibold ${displayPnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}
+                            className={`font-mono font-semibold ${displayPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}
                             title={
                               position.isOpen
                                 ? undefined
                                 : `Snapshot P/L (lastPrice - entryPrice): ${closedSnapshotPnl >= 0 ? "+" : ""}$${closedSnapshotPnl.toFixed(2)}`
                             }
                           >
-                            {displayPnl >= 0 ? '+' : ''}${displayPnl.toFixed(2)}
+                            {displayPnl >= 0 ? "+" : ""}${displayPnl.toFixed(2)}
                           </div>
                           {position.isOpen && cost > 0 && (
-                            <div className={`text-xs ${pnlPercent >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
-                              {pnlPercent >= 0 ? '+' : ''}{pnlPercent.toFixed(1)}%
+                            <div className={`text-xs ${pnlPercent >= 0 ? "text-emerald-500" : "text-red-500"}`}>
+                              {pnlPercent >= 0 ? "+" : ""}
+                              {pnlPercent.toFixed(1)}%
                             </div>
                           )}
                         </td>
                         <td className="px-4 py-3 text-center text-slate-500 text-xs">
                           {position.isOpen ? (
-                            <span title={`Opened ${openedDate.toLocaleString()}`}>
-                              {ageDisplay}
-                            </span>
+                            <span title={`Opened ${openedDate.toLocaleString()}`}>{ageDisplay}</span>
                           ) : (
                             <div>
                               <div className="text-slate-400">
-                                {position.closedAt ? new Date(position.closedAt).toLocaleDateString() : '—'}
+                                {position.closedAt ? new Date(position.closedAt).toLocaleDateString() : "—"}
                               </div>
                               <div className="text-slate-600">
-                                {position.closedAt ? new Date(position.closedAt).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : ''}
+                                {position.closedAt
+                                  ? new Date(position.closedAt).toLocaleTimeString([], {
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })
+                                  : ""}
                               </div>
                             </div>
                           )}
@@ -496,9 +457,7 @@ export default function PositionsPage() {
                               ✗ LOST
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded text-xs bg-slate-500/20 text-slate-400">
-                              Settled
-                            </span>
+                            <span className="px-2 py-0.5 rounded text-xs bg-slate-500/20 text-slate-400">Settled</span>
                           )}
                         </td>
                       </tr>
@@ -513,25 +472,20 @@ export default function PositionsPage() {
         {/* Top Markets */}
         {summary?.topMarkets && summary.topMarkets.length > 0 && (
           <div className="mt-8">
-            <h2 className="text-lg font-semibold text-white mb-4">
-              Top Markets by Exposure
-            </h2>
+            <h2 className="text-lg font-semibold text-white mb-4">Top Markets by Exposure</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {summary.topMarkets.map((market, idx) => {
                 const unrealizedPnl = parseFloat(market.unrealizedPnl || "0");
                 const totalCost = parseFloat(market.totalCost || "0");
                 const pnlPercent = totalCost > 0 ? (unrealizedPnl / totalCost) * 100 : 0;
-                
+
                 return (
                   <div
                     key={market.marketQuestion || idx}
                     className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-4"
                   >
                     <a
-                      href={market.marketSlug 
-                        ? `https://polymarket.com/event/${market.marketSlug}`
-                        : "#"
-                      }
+                      href={market.marketSlug ? `https://polymarket.com/event/${market.marketSlug}` : "#"}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-white font-medium truncate mb-2 block hover:text-indigo-400 transition-colors"
@@ -546,28 +500,19 @@ export default function PositionsPage() {
                       </div>
                       <div>
                         <div className="text-slate-500">Total Size</div>
-                        <div className="text-white font-mono">
-                          {parseFloat(market.totalSize).toFixed(2)}
-                        </div>
+                        <div className="text-white font-mono">{parseFloat(market.totalSize).toFixed(2)}</div>
                       </div>
                       <div>
                         <div className="text-slate-500">Total Cost</div>
-                        <div className="text-white font-mono">
-                          ${totalCost.toFixed(2)}
-                        </div>
+                        <div className="text-white font-mono">${totalCost.toFixed(2)}</div>
                       </div>
                       <div>
                         <div className="text-slate-500">Unrealized P/L</div>
-                        <div
-                          className={`font-mono ${
-                            unrealizedPnl >= 0
-                              ? "text-emerald-400"
-                              : "text-red-400"
-                          }`}
-                        >
+                        <div className={`font-mono ${unrealizedPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
                           {unrealizedPnl >= 0 ? "+" : ""}${unrealizedPnl.toFixed(2)}
                           <span className="text-xs ml-1 opacity-70">
-                            ({pnlPercent >= 0 ? "+" : ""}{pnlPercent.toFixed(1)}%)
+                            ({pnlPercent >= 0 ? "+" : ""}
+                            {pnlPercent.toFixed(1)}%)
                           </span>
                         </div>
                       </div>
@@ -582,4 +527,3 @@ export default function PositionsPage() {
     </div>
   );
 }
-

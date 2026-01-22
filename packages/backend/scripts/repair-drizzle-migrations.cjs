@@ -18,8 +18,16 @@ if (!DATABASE_URL) {
 
 const MIGRATIONS = [
   // These hashes are sha256 of the SQL file contents (computed locally).
-  { file: "0001_military_swordsman.sql", hash: "8bdb3ef701eda88dc89c8624755275c8dd79ddd2fc32ee360286030c9d1c0faf", createdAt: "1767743039129" },
-  { file: "0002_open_oracle.sql", hash: "1516395127e0b8b599c7209dea4fb086c285e6fbf48a0d11f795c44b38f2eb17", createdAt: "1767897935048" },
+  {
+    file: "0001_military_swordsman.sql",
+    hash: "8bdb3ef701eda88dc89c8624755275c8dd79ddd2fc32ee360286030c9d1c0faf",
+    createdAt: "1767743039129",
+  },
+  {
+    file: "0002_open_oracle.sql",
+    hash: "1516395127e0b8b599c7209dea4fb086c285e6fbf48a0d11f795c44b38f2eb17",
+    createdAt: "1767897935048",
+  },
 ];
 
 async function main() {
@@ -31,19 +39,20 @@ async function main() {
          select '${m.hash}', '${m.createdAt}'
          where not exists (
            select 1 from drizzle.__drizzle_migrations where hash = '${m.hash}'
-         )`
+         )`,
       );
     }
 
-    const rows = await sql.unsafe("select * from drizzle.__drizzle_migrations order by id asc");
+    const rows = await sql.unsafe(
+      "select * from drizzle.__drizzle_migrations order by id asc",
+    );
     console.log(rows);
   } finally {
     await sql.end();
   }
 }
 
-main().catch(err => {
+main().catch((err) => {
   console.error(err);
   process.exit(1);
 });
-

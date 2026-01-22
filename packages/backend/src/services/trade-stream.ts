@@ -1,6 +1,11 @@
 import WebSocket from "ws";
 import { db } from "../db/index.js";
-import { observedTrades, positions, watchedAddresses, streamTrades } from "../db/schema.js";
+import {
+  observedTrades,
+  positions,
+  watchedAddresses,
+  streamTrades,
+} from "../db/schema.js";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { getPolymarketClient } from "./polymarket-client.js";
 import { getWatcherService } from "./watcher.js";
@@ -100,9 +105,10 @@ export class TradeStreamService {
 
   private async connect(): Promise<void> {
     const baseUrl = config.tradeStream.wsUrl || DEFAULT_WS_URL;
-    const wsUrl = baseUrl.endsWith("/ws") || baseUrl.endsWith("/ws/")
-      ? `${baseUrl.replace(/\/$/, "")}/market`
-      : baseUrl;
+    const wsUrl =
+      baseUrl.endsWith("/ws") || baseUrl.endsWith("/ws/")
+        ? `${baseUrl.replace(/\/$/, "")}/market`
+        : baseUrl;
     console.log(`[TradeStream] Connecting to ${wsUrl}`);
 
     this.ws = new WebSocket(wsUrl);
@@ -176,11 +182,14 @@ export class TradeStreamService {
   private startRefreshTimer(): void {
     const refreshMinutes = config.tradeStream.refreshMinutes;
     if (!refreshMinutes || refreshMinutes <= 0) return;
-    this.refreshTimer = setInterval(() => {
-      this.subscribeAssets().catch((error) =>
-        console.warn("[TradeStream] Refresh subscribe failed", error)
-      );
-    }, refreshMinutes * 60 * 1000);
+    this.refreshTimer = setInterval(
+      () => {
+        this.subscribeAssets().catch((error) =>
+          console.warn("[TradeStream] Refresh subscribe failed", error),
+        );
+      },
+      refreshMinutes * 60 * 1000,
+    );
   }
 
   private async subscribeAssets(): Promise<void> {
@@ -225,7 +234,9 @@ export class TradeStreamService {
     polymarket.updatePriceCache(msg.asset_id, String(msg.price), "mid");
 
     const executedAtMs = Number(msg.timestamp || Date.now());
-    const executedAt = new Date(Number.isFinite(executedAtMs) ? executedAtMs : Date.now());
+    const executedAt = new Date(
+      Number.isFinite(executedAtMs) ? executedAtMs : Date.now(),
+    );
 
     const receivedAt = new Date();
     const tradeId = `${msg.asset_id}:${executedAtMs}:${msg.size}:${msg.price}`;
@@ -287,8 +298,8 @@ export class TradeStreamService {
       .where(
         and(
           eq(watchedAddresses.isActive, true),
-          sql`(lower(${watchedAddresses.address}) = ${trader} OR lower(${watchedAddresses.proxyWallet}) = ${trader})`
-        )
+          sql`(lower(${watchedAddresses.address}) = ${trader} OR lower(${watchedAddresses.proxyWallet}) = ${trader})`,
+        ),
       )
       .limit(1);
 

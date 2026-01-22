@@ -38,7 +38,8 @@ async function main() {
     console.log(`Reason: ${s.reason}`);
     console.log(`  Source price: ${s.sourcePrice}, Current: ${s.currentPrice}`);
     console.log(`  Deviation: ${s.priceDeviation}%`);
-    if (s.details) console.log(`  Details: ${JSON.stringify(s.details).substring(0, 100)}`);
+    if (s.details)
+      console.log(`  Details: ${JSON.stringify(s.details).substring(0, 100)}`);
     console.log();
   }
 

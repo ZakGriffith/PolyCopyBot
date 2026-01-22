@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useCopyBotStore, WatchedAddress } from "../_store";
+import { useEffect, useState } from "react";
+import { WatchedAddress, useCopyBotStore } from "../_store";
 
 export function WatchedAddressesList() {
   const {
@@ -25,8 +25,8 @@ export function WatchedAddressesList() {
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
 
-  const activeAddresses = addresses.filter((a) => !a.removedAt);
-  const removedAddresses = addresses.filter((a) => a.removedAt);
+  const activeAddresses = addresses.filter(a => !a.removedAt);
+  const removedAddresses = addresses.filter(a => a.removedAt);
 
   return (
     <div className="bg-gradient-to-b from-slate-800 to-slate-900 border border-slate-600/50 rounded-xl overflow-hidden shadow-xl">
@@ -36,18 +36,8 @@ export function WatchedAddressesList() {
           onClick={() => setShowAddForm(true)}
           className="p-2 rounded-lg bg-violet-600 text-white hover:bg-violet-500 transition-colors shadow-lg shadow-violet-500/20"
         >
-          <svg
-            className="w-4 h-4"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M12 4v16m8-8H4"
-            />
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
           </svg>
         </button>
       </div>
@@ -63,12 +53,7 @@ export function WatchedAddressesList() {
         </div>
       )}
 
-      {showAddForm && (
-        <AddAddressForm
-          onClose={() => setShowAddForm(false)}
-          onAdd={addAddress}
-        />
-      )}
+      {showAddForm && <AddAddressForm onClose={() => setShowAddForm(false)} onAdd={addAddress} />}
 
       <div className="divide-y divide-slate-700/30 max-h-[400px] overflow-y-auto">
         {activeAddresses.length === 0 && !isLoading ? (
@@ -78,17 +63,13 @@ export function WatchedAddressesList() {
             <span className="text-violet-400">Add one to start copy trading!</span>
           </div>
         ) : (
-          activeAddresses.map((address) => (
+          activeAddresses.map(address => (
             <AddressRow
               key={address.id}
               address={address}
               isSelected={selectedAddressId === address.id}
               isEditing={editingId === address.id}
-              onSelect={() =>
-                setSelectedAddressId(
-                  selectedAddressId === address.id ? null : address.id
-                )
-              }
+              onSelect={() => setSelectedAddressId(selectedAddressId === address.id ? null : address.id)}
               onEdit={() => setEditingId(address.id)}
               onCancelEdit={() => setEditingId(null)}
               onUpdate={updateAddress}
@@ -108,17 +89,12 @@ export function WatchedAddressesList() {
                 viewBox="0 0 24 24"
                 stroke="currentColor"
               >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M9 5l7 7-7 7"
-                />
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
               </svg>
               Removed Addresses ({removedAddresses.length})
             </summary>
             <div className="divide-y divide-slate-700/20 bg-slate-900/30">
-              {removedAddresses.map((address) => (
+              {removedAddresses.map(address => (
                 <div
                   key={address.id}
                   className="p-3 opacity-60 cursor-pointer hover:opacity-80 hover:bg-slate-800/30 transition-all"
@@ -161,18 +137,14 @@ function AddressRow({
 }) {
   const { status } = useCopyBotStore();
   const [label, setLabel] = useState(address.label || "");
-  const [percentScale, setPercentScale] = useState(
-    parseFloat(address.percentScale)
-  );
+  const [percentScale, setPercentScale] = useState(parseFloat(address.percentScale));
   const [mirrorUsdOverride, setMirrorUsdOverride] = useState<string>(
     address.mirrorWhaleUsdPercentOverride != null && address.mirrorWhaleUsdPercentOverride !== ""
       ? String(parseFloat(address.mirrorWhaleUsdPercentOverride))
-      : ""
+      : "",
   );
   const [mirrorUsdOverrideError, setMirrorUsdOverrideError] = useState<string>("");
-  const [priceThreshold, setPriceThreshold] = useState(
-    parseFloat(address.priceDeviationThreshold)
-  );
+  const [priceThreshold, setPriceThreshold] = useState(parseFloat(address.priceDeviationThreshold));
 
   const handleSave = () => {
     const raw = mirrorUsdOverride.trim();
@@ -192,11 +164,11 @@ function AddressRow({
 
     onUpdate(address.id, {
       label,
-      // Backend expects numbers (schema will also coerce, but send correct types)
-      percentScale,
+      // Backend expects strings (will be parsed on backend)
+      percentScale: String(percentScale),
       // Optional per-wallet override for MIRROR_WHALE_USD_PERCENT. Empty clears to global.
-      mirrorWhaleUsdPercentOverride: parsedOverride,
-      priceDeviationThreshold: priceThreshold,
+      mirrorWhaleUsdPercentOverride: parsedOverride !== null ? String(parsedOverride) : null,
+      priceDeviationThreshold: String(priceThreshold),
     });
     onCancelEdit();
   };
@@ -216,15 +188,14 @@ function AddressRow({
 
   const shareMultLabel = `${Number(address.percentScale).toFixed(2).replace(/\.00$/, "")}%`;
   const shareMultActive = globalBuySizing === "MIRROR_WHALE_SIZE" || globalSellSizing === "MIRROR_WHALE_SIZE";
-  const usdPctActive = globalBuySizing === "MIRROR_WHALE_USD_PERCENT" || globalSellSizing === "MIRROR_WHALE_USD_PERCENT";
+  const usdPctActive =
+    globalBuySizing === "MIRROR_WHALE_USD_PERCENT" || globalSellSizing === "MIRROR_WHALE_USD_PERCENT";
 
   if (isEditing) {
     return (
       <div className="p-4 bg-slate-800 border-l-2 border-l-violet-500">
         <div className="flex items-center gap-2 mb-3">
-          <span className="text-sm font-mono text-slate-200">
-            {address.label || truncateAddress(address.address)}
-          </span>
+          <span className="text-sm font-mono text-slate-200">{address.label || truncateAddress(address.address)}</span>
         </div>
 
         <div className="mb-3">
@@ -232,7 +203,7 @@ function AddressRow({
           <input
             type="text"
             value={label}
-            onChange={(e) => setLabel(e.target.value)}
+            onChange={e => setLabel(e.target.value)}
             placeholder="e.g., Whale #1"
             className="w-full px-2 py-1.5 bg-slate-900 border border-slate-600 rounded text-white text-sm focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none"
           />
@@ -243,26 +214,22 @@ function AddressRow({
 
         <div className="grid grid-cols-2 gap-3 mb-1">
           <div>
-            <label className="text-xs text-slate-400 block mb-1">
-              Shares multiplier (%)
-            </label>
+            <label className="text-xs text-slate-400 block mb-1">Shares multiplier (%)</label>
             <input
               type="number"
               value={percentScale}
-              onChange={(e) => setPercentScale(Number(e.target.value))}
+              onChange={e => setPercentScale(Number(e.target.value))}
               min={1}
               max={100}
               className="w-full px-2 py-1.5 bg-slate-900 border border-slate-600 rounded text-white text-sm focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none"
             />
           </div>
           <div>
-            <label className="text-xs text-slate-400 block mb-1">
-              Max unfavorable price move (%)
-            </label>
+            <label className="text-xs text-slate-400 block mb-1">Max unfavorable price move (%)</label>
             <input
               type="number"
               value={priceThreshold}
-              onChange={(e) => setPriceThreshold(Number(e.target.value))}
+              onChange={e => setPriceThreshold(Number(e.target.value))}
               min={0}
               max={100}
               step={0.5}
@@ -273,7 +240,8 @@ function AddressRow({
 
         <div className="mb-3 grid grid-cols-2 gap-3">
           <p className="text-[11px] text-slate-500 leading-snug">
-            <span className="text-slate-300 font-medium">What it is:</span> Multiplies the whale&apos;s share size for this wallet.
+            <span className="text-slate-300 font-medium">What it is:</span> Multiplies the whale&apos;s share size for
+            this wallet.
             <br />
             <span className="text-slate-300 font-medium">When it applies:</span> Only when global sizing is{" "}
             <span className="text-slate-300">Mirror whale shares</span>.
@@ -281,19 +249,17 @@ function AddressRow({
             <span className="text-slate-300 font-medium">Example:</span> 50% = buy/sell half their shares.
           </p>
           <p className="text-[11px] text-slate-500 leading-snug">
-            BUY-only guardrail. If price moves against us by more than this %, we skip the BUY. (SELL/REDEEM ignore this.)
-            Changing the global “Default Price Threshold” overwrites this value for all wallets.
+            BUY-only guardrail. If price moves against us by more than this %, we skip the BUY. (SELL/REDEEM ignore
+            this.) Changing the global “Default Price Threshold” overwrites this value for all wallets.
           </p>
         </div>
 
         <div className="mb-3">
-          <label className="text-xs text-slate-400 block mb-1">
-            Mirror whale USD (%) override (this wallet)
-          </label>
+          <label className="text-xs text-slate-400 block mb-1">Mirror whale USD (%) override (this wallet)</label>
           <input
             type="text"
             value={mirrorUsdOverride}
-            onChange={(e) => {
+            onChange={e => {
               const v = e.target.value;
               setMirrorUsdOverride(v);
               const trimmed = v.trim();
@@ -316,18 +282,18 @@ function AddressRow({
             placeholder="(blank = use global)"
             className="w-full px-2 py-1.5 bg-slate-900 border border-slate-600 rounded text-white text-sm focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none"
           />
-          {mirrorUsdOverrideError && (
-            <p className="text-[11px] text-red-400 mt-1">{mirrorUsdOverrideError}</p>
-          )}
+          {mirrorUsdOverrideError && <p className="text-[11px] text-red-400 mt-1">{mirrorUsdOverrideError}</p>}
           <p className="text-[11px] text-slate-500 mt-1 leading-snug">
-            <span className="text-slate-300 font-medium">What it is:</span> A per-wallet % of the whale&apos;s USD notional to mirror.
+            <span className="text-slate-300 font-medium">What it is:</span> A per-wallet % of the whale&apos;s USD
+            notional to mirror.
             <br />
             <span className="text-slate-300 font-medium">When it applies:</span> Only when global sizing is{" "}
             <span className="text-slate-300">Mirror whale USD (%)</span>.
             <br />
             <span className="text-slate-300 font-medium">If blank:</span> uses the global USD mirror %.
             <br />
-            <span className="text-slate-300 font-medium">Tip:</span> set to <span className="text-slate-300">0</span> to disable USD% mirroring for this wallet.
+            <span className="text-slate-300 font-medium">Tip:</span> set to <span className="text-slate-300">0</span> to
+            disable USD% mirroring for this wallet.
           </p>
         </div>
 
@@ -365,138 +331,143 @@ function AddressRow({
               href={`https://polymarket.com/profile/${address.proxyWallet || address.address}`}
               target="_blank"
               rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
+              onClick={e => e.stopPropagation()}
               className="text-sm font-medium text-slate-100 truncate hover:text-violet-400 hover:underline transition-colors"
             >
               {address.label || truncateAddress(address.address)}
             </a>
             {!address.executionEnabled && (
-              <span className="px-1.5 py-0.5 text-xs bg-amber-500/20 text-amber-400 rounded font-medium">
-                Paused
-              </span>
+              <span className="px-1.5 py-0.5 text-xs bg-amber-500/20 text-amber-400 rounded font-medium">Paused</span>
             )}
           </div>
           <div className="text-xs text-slate-400 mt-1">
-            {address.stats?.totalTradesCount ?? 0} trades •{" "}
-            {address.stats?.openPositionsCount ?? 0} positions
+            {address.stats?.totalTradesCount ?? 0} trades • {address.stats?.openPositionsCount ?? 0} positions
             {address.maxInvestedAmount && parseFloat(address.maxInvestedAmount) > 0 && (
-              <> • <span className="text-cyan-400" title="Maximum capital invested at one time">Max: ${parseFloat(address.maxInvestedAmount).toFixed(2)}</span></>
+              <>
+                {" "}
+                •{" "}
+                <span className="text-cyan-400" title="Maximum capital invested at one time">
+                  Max: ${parseFloat(address.maxInvestedAmount).toFixed(2)}
+                </span>
+              </>
             )}
           </div>
         </div>
 
         <div className="text-right">
-          <div className={`text-sm font-semibold ${getPnlColor(totalPnl)}`}>
-            {formatPnl(totalPnl)}
-          </div>
+          <div className={`text-sm font-semibold ${getPnlColor(totalPnl)}`}>{formatPnl(totalPnl)}</div>
           <div className="text-xs text-slate-400">
-          Overrides:{" "}
-          <span className="text-slate-200" title="Used when global sizing is Mirror whale shares">
-            Shares {shareMultLabel}
-          </span>{" "}
-          <span className="text-slate-600">•</span>{" "}
-          <span className="text-slate-200" title="Used when global sizing is Mirror whale USD (%)">
-            USD mirror {usdOverrideLabel}
-          </span>
+            Overrides:{" "}
+            <span className="text-slate-200" title="Used when global sizing is Mirror whale shares">
+              Shares {shareMultLabel}
+            </span>{" "}
+            <span className="text-slate-600">•</span>{" "}
+            <span className="text-slate-200" title="Used when global sizing is Mirror whale USD (%)">
+              USD mirror {usdOverrideLabel}
+            </span>
           </div>
         </div>
       </div>
 
       {isSelected && (
-      <div className="mt-3 pt-3 border-t border-slate-600/50">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
-          <div className="bg-slate-900/40 border border-slate-700/40 rounded-lg p-3">
-            <div className="text-xs text-slate-400 font-semibold mb-2">Wallet overrides</div>
+        <div className="mt-3 pt-3 border-t border-slate-600/50">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+            <div className="bg-slate-900/40 border border-slate-700/40 rounded-lg p-3">
+              <div className="text-xs text-slate-400 font-semibold mb-2">Wallet overrides</div>
 
-            <div className="text-sm text-slate-200 flex items-center justify-between">
-              <span title="Used when global sizing is Mirror whale shares">Shares multiplier</span>
-              <span className="font-mono">
-                {shareMultLabel}{" "}
-                <span className={`text-xs ${shareMultActive ? "text-emerald-400" : "text-slate-500"}`}>
-                  {shareMultActive ? "ACTIVE" : "inactive"}
-                </span>
-              </span>
-            </div>
-            <div className="text-[11px] text-slate-500 mt-1 leading-snug">
-              Only applies when BUY/SELL sizing mode is <span className="text-slate-300">Mirror whale shares</span>.
-            </div>
-
-            <div className="mt-3 text-sm text-slate-200 flex items-center justify-between">
-              <span title="Used when global sizing is Mirror whale USD (%)">USD mirror %</span>
-              <span className="font-mono">
-                {usdOverrideLabel}{" "}
-                <span className={`text-xs ${usdPctActive ? "text-emerald-400" : "text-slate-500"}`}>
-                  {usdPctActive ? "ACTIVE" : "inactive"}
-                </span>
-              </span>
-            </div>
-            <div className="text-[11px] text-slate-500 mt-1 leading-snug">
-              Used when BUY/SELL sizing mode is <span className="text-slate-300">Mirror whale USD (%)</span>. If blank, we use the global %.
-            </div>
-          </div>
-
-          <div className="bg-slate-900/40 border border-slate-700/40 rounded-lg p-3">
-            <div className="text-xs text-slate-400 font-semibold mb-2">BUY guardrail</div>
-            <div className="text-sm text-slate-200 flex items-center justify-between">
-              <span title="If price moves against us by more than this %, we skip the BUY">Max unfavorable move</span>
-              <span className="font-mono">{Number(address.priceDeviationThreshold).toFixed(2).replace(/\.00$/, "")}%</span>
-            </div>
-            <div className="text-[11px] text-slate-500 mt-1 leading-snug">
-              If the price moves against us beyond this threshold, we skip the BUY (SELL/REDEEM ignore this).
-            </div>
-
-            <div className="mt-3 pt-3 border-t border-slate-700/30">
               <div className="text-sm text-slate-200 flex items-center justify-between">
-                <span title="Maximum capital invested at one time for this wallet">Max invested at once</span>
-                <span className="font-mono text-cyan-400">
-                  ${parseFloat(address.maxInvestedAmount || "0").toFixed(2)}
+                <span title="Used when global sizing is Mirror whale shares">Shares multiplier</span>
+                <span className="font-mono">
+                  {shareMultLabel}{" "}
+                  <span className={`text-xs ${shareMultActive ? "text-emerald-400" : "text-slate-500"}`}>
+                    {shareMultActive ? "ACTIVE" : "inactive"}
+                  </span>
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 mt-1 leading-snug">
-                Peak capital used by this wallet (high water mark). Helps estimate how much your execution address needs.
+                Only applies when BUY/SELL sizing mode is <span className="text-slate-300">Mirror whale shares</span>.
+              </div>
+
+              <div className="mt-3 text-sm text-slate-200 flex items-center justify-between">
+                <span title="Used when global sizing is Mirror whale USD (%)">USD mirror %</span>
+                <span className="font-mono">
+                  {usdOverrideLabel}{" "}
+                  <span className={`text-xs ${usdPctActive ? "text-emerald-400" : "text-slate-500"}`}>
+                    {usdPctActive ? "ACTIVE" : "inactive"}
+                  </span>
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 mt-1 leading-snug">
+                Used when BUY/SELL sizing mode is <span className="text-slate-300">Mirror whale USD (%)</span>. If
+                blank, we use the global %.
+              </div>
+            </div>
+
+            <div className="bg-slate-900/40 border border-slate-700/40 rounded-lg p-3">
+              <div className="text-xs text-slate-400 font-semibold mb-2">BUY guardrail</div>
+              <div className="text-sm text-slate-200 flex items-center justify-between">
+                <span title="If price moves against us by more than this %, we skip the BUY">Max unfavorable move</span>
+                <span className="font-mono">
+                  {Number(address.priceDeviationThreshold).toFixed(2).replace(/\.00$/, "")}%
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 mt-1 leading-snug">
+                If the price moves against us beyond this threshold, we skip the BUY (SELL/REDEEM ignore this).
+              </div>
+
+              <div className="mt-3 pt-3 border-t border-slate-700/30">
+                <div className="text-sm text-slate-200 flex items-center justify-between">
+                  <span title="Maximum capital invested at one time for this wallet">Max invested at once</span>
+                  <span className="font-mono text-cyan-400">
+                    ${parseFloat(address.maxInvestedAmount || "0").toFixed(2)}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1 leading-snug">
+                  Peak capital used by this wallet (high water mark). Helps estimate how much your execution address
+                  needs.
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onUpdate(address.id, {
-                executionEnabled: !address.executionEnabled,
-              });
-            }}
-            className={`flex-1 px-3 py-1.5 text-sm rounded font-medium transition-colors ${
-              address.executionEnabled
-                ? "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30"
-                : "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/30"
-            }`}
-          >
-            {address.executionEnabled ? "Pause" : "Resume"}
-          </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onEdit();
-            }}
-            className="px-3 py-1.5 text-sm bg-slate-700 text-slate-200 rounded hover:bg-slate-600 transition-colors"
-          >
-            Edit
-          </button>
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              if (confirm("Remove this address? Historical data will be preserved.")) {
-                onRemove(address.id);
-              }
-            }}
-            className="px-3 py-1.5 text-sm bg-red-500/20 text-red-300 rounded hover:bg-red-500/30 border border-red-500/30 transition-colors"
-          >
-            Remove
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={e => {
+                e.stopPropagation();
+                onUpdate(address.id, {
+                  executionEnabled: !address.executionEnabled,
+                });
+              }}
+              className={`flex-1 px-3 py-1.5 text-sm rounded font-medium transition-colors ${
+                address.executionEnabled
+                  ? "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30"
+                  : "bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 border border-emerald-500/30"
+              }`}
+            >
+              {address.executionEnabled ? "Pause" : "Resume"}
+            </button>
+            <button
+              onClick={e => {
+                e.stopPropagation();
+                onEdit();
+              }}
+              className="px-3 py-1.5 text-sm bg-slate-700 text-slate-200 rounded hover:bg-slate-600 transition-colors"
+            >
+              Edit
+            </button>
+            <button
+              onClick={e => {
+                e.stopPropagation();
+                if (confirm("Remove this address? Historical data will be preserved.")) {
+                  onRemove(address.id);
+                }
+              }}
+              className="px-3 py-1.5 text-sm bg-red-500/20 text-red-300 rounded hover:bg-red-500/30 border border-red-500/30 transition-colors"
+            >
+              Remove
+            </button>
+          </div>
         </div>
-      </div>
       )}
     </div>
   );
@@ -546,22 +517,17 @@ function AddAddressForm({
   };
 
   return (
-    <form
-      onSubmit={handleSubmit}
-      className="p-4 bg-slate-800 border-b border-slate-600/50"
-    >
+    <form onSubmit={handleSubmit} className="p-4 bg-slate-800 border-b border-slate-600/50">
       <div className="mb-3">
-        <label className="text-sm text-slate-300 block mb-1.5 font-medium">
-          Wallet Address
-        </label>
+        <label className="text-sm text-slate-300 block mb-1.5 font-medium">Wallet Address</label>
         <input
           type="text"
           value={address}
-          onChange={(e) => handleAddressChange(e.target.value)}
+          onChange={e => handleAddressChange(e.target.value)}
           placeholder="0x..."
           className={`w-full px-3 py-2.5 bg-slate-900 border rounded-lg text-white placeholder-slate-500 focus:outline-none focus:ring-2 transition-colors font-mono text-sm ${
-            validationError 
-              ? "border-red-500 focus:ring-red-500 focus:border-red-500" 
+            validationError
+              ? "border-red-500 focus:ring-red-500 focus:border-red-500"
               : "border-slate-600 focus:ring-violet-500 focus:border-violet-500"
           }`}
           required
@@ -569,20 +535,16 @@ function AddAddressForm({
         {validationError ? (
           <p className="text-xs text-red-400 mt-1.5">{validationError}</p>
         ) : (
-          <p className="text-xs text-slate-400 mt-1.5">
-            Find the wallet address on their Polymarket profile URL
-          </p>
+          <p className="text-xs text-slate-400 mt-1.5">Find the wallet address on their Polymarket profile URL</p>
         )}
       </div>
 
       <div className="mb-4">
-        <label className="text-sm text-slate-300 block mb-1.5 font-medium">
-          Name (optional)
-        </label>
+        <label className="text-sm text-slate-300 block mb-1.5 font-medium">Name (optional)</label>
         <input
           type="text"
           value={label}
-          onChange={(e) => setLabel(e.target.value)}
+          onChange={e => setLabel(e.target.value)}
           placeholder="e.g., Whale #1"
           className="w-full px-3 py-2.5 bg-slate-900 border border-slate-600 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-violet-500 focus:border-violet-500 transition-colors"
         />
@@ -623,4 +585,3 @@ function getPnlColor(value: number): string {
   if (value < 0) return "text-red-400";
   return "text-slate-400";
 }
-

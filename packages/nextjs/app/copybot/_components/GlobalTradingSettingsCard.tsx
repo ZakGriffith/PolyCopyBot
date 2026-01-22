@@ -19,9 +19,15 @@ export function GlobalTradingSettingsCard() {
   // Core global knobs (the ones that create the most confusion vs per-wallet)
   const [buyEnabled, setBuyEnabled] = useState<boolean>(s?.buyEnabled ?? true);
   const [dryRunMode, setDryRunMode] = useState<boolean>(s?.dryRunMode ?? true);
-  const [tradeExecutionMode, setTradeExecutionMode] = useState<TradeExecutionMode>((s?.tradeExecutionMode as TradeExecutionMode) ?? "LIMIT");
-  const [buySizingMode, setBuySizingMode] = useState<BuySizingMode>((s?.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE");
-  const [sellSizingMode, setSellSizingMode] = useState<SellSizingMode>((s?.sellSizingMode as SellSizingMode) ?? "MIRROR_WHALE_SIZE");
+  const [tradeExecutionMode, setTradeExecutionMode] = useState<TradeExecutionMode>(
+    (s?.tradeExecutionMode as TradeExecutionMode) ?? "LIMIT",
+  );
+  const [buySizingMode, setBuySizingMode] = useState<BuySizingMode>(
+    (s?.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE",
+  );
+  const [sellSizingMode, setSellSizingMode] = useState<SellSizingMode>(
+    (s?.sellSizingMode as SellSizingMode) ?? "MIRROR_WHALE_SIZE",
+  );
 
   const [buyTargetSpendUsd, setBuyTargetSpendUsd] = useState<number>(s?.buyTargetSpendUsd ?? 2);
   const [mirrorWhaleUsdPercent, setMirrorWhaleUsdPercent] = useState<number>(s?.mirrorWhaleUsdPercent ?? 10);
@@ -31,7 +37,7 @@ export function GlobalTradingSettingsCard() {
   // Global safety + defaults
   const [maxOpenPositions, setMaxOpenPositions] = useState<number>(s?.maxOpenPositions ?? 20);
   const [defaultPriceDeviationThreshold, setDefaultPriceDeviationThreshold] = useState<number>(
-    s?.defaultPriceDeviationThreshold ?? 7
+    s?.defaultPriceDeviationThreshold ?? 7,
   );
   const [maxMarketPercent, setMaxMarketPercent] = useState<number>(s?.maxMarketPercent ?? 25);
 
@@ -82,7 +88,7 @@ export function GlobalTradingSettingsCard() {
     if (!latest) return false;
     return Object.entries(next).every(([key, value]) => {
       if (value === undefined) return true;
-      const current = (latest as Record<string, unknown>)[key];
+      const current = (latest as unknown as Record<string, unknown>)[key];
       if (typeof value === "number" && typeof current === "number") {
         return Number(current) === Number(value);
       }
@@ -90,7 +96,8 @@ export function GlobalTradingSettingsCard() {
     });
   };
 
-  const usesWhaleUsdPercent = buySizingMode === "MIRROR_WHALE_USD_PERCENT" || sellSizingMode === "MIRROR_WHALE_USD_PERCENT";
+  const usesWhaleUsdPercent =
+    buySizingMode === "MIRROR_WHALE_USD_PERCENT" || sellSizingMode === "MIRROR_WHALE_USD_PERCENT";
   const maxMarketPercentLimit = s?.dryRunMode ? 1000 : 100;
   const maxMarketPercentError =
     !Number.isFinite(maxMarketPercent) || maxMarketPercent < 0 || maxMarketPercent > maxMarketPercentLimit;
@@ -175,16 +182,13 @@ export function GlobalTradingSettingsCard() {
   };
 
   return (
-    <div
-      id="global-settings"
-      className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-5"
-    >
+    <div id="global-settings" className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl p-5">
       <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-lg font-semibold text-white">Global copy-trading settings</h2>
           <p className="text-sm text-slate-400 mt-1">
-            These apply to <span className="text-slate-200 font-medium">all</span> watched wallets. Per-wallet overrides live in each wallet&apos;s{" "}
-            <span className="text-slate-200 font-medium">Edit</span> panel.
+            These apply to <span className="text-slate-200 font-medium">all</span> watched wallets. Per-wallet overrides
+            live in each wallet&apos;s <span className="text-slate-200 font-medium">Edit</span> panel.
           </p>
         </div>
 
@@ -199,17 +203,12 @@ export function GlobalTradingSettingsCard() {
         </div>
       </div>
 
-      {!hasSettings && (
-        <div className="mt-4 text-slate-400 text-sm">Loading settings…</div>
-      )}
+      {!hasSettings && <div className="mt-4 text-slate-400 text-sm">Loading settings…</div>}
 
       {error && saveState !== "error" && (
         <div className="mt-4 flex items-start justify-between gap-3 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
           <div>{error}</div>
-          <button
-            onClick={clearError}
-            className="text-red-200/80 hover:text-red-100 text-xs"
-          >
+          <button onClick={clearError} className="text-red-200/80 hover:text-red-100 text-xs">
             Dismiss
           </button>
         </div>
@@ -228,9 +227,7 @@ export function GlobalTradingSettingsCard() {
             {saveState === "success" && (
               <div className="space-y-4">
                 <div className="text-sm font-semibold text-emerald-300">Data saved</div>
-                <div className="text-sm text-slate-300">
-                  Your settings were saved and verified.
-                </div>
+                <div className="text-sm text-slate-300">Your settings were saved and verified.</div>
                 <div className="flex justify-end">
                   <button
                     onClick={() => setSaveState("idle")}
@@ -327,8 +324,8 @@ export function GlobalTradingSettingsCard() {
                 </button>
               </div>
               <div className="text-xs text-slate-500 mt-1.5">
-                {tradeExecutionMode === "LIMIT" 
-                  ? "Fetches price first, places order at that price (more predictable)" 
+                {tradeExecutionMode === "LIMIT"
+                  ? "Fetches price first, places order at that price (more predictable)"
                   : "True market order - SDK finds best price (may have slippage)"}
               </div>
             </div>
@@ -372,7 +369,8 @@ export function GlobalTradingSettingsCard() {
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white disabled:opacity-60 text-sm"
                 />
                 <div className="mt-1 text-[11px] text-slate-500 leading-snug">
-                  <span className="text-slate-300 font-medium">What it is:</span> the approximate $ amount we try to spend per BUY.
+                  <span className="text-slate-300 font-medium">What it is:</span> the approximate $ amount we try to
+                  spend per BUY.
                   <br />
                   <span className="text-slate-300 font-medium">When it applies:</span> only when BUY sizing mode is{" "}
                   <span className="text-slate-300">Target spend ($)</span>.
@@ -391,7 +389,8 @@ export function GlobalTradingSettingsCard() {
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white disabled:opacity-60 text-sm"
                 />
                 <div className="mt-1 text-[11px] text-slate-500 leading-snug">
-                  Used when a wallet&apos;s <span className="text-slate-300">Mirror whale USD % override</span> is blank.
+                  Used when a wallet&apos;s <span className="text-slate-300">Mirror whale USD % override</span> is
+                  blank.
                 </div>
               </div>
             </div>
@@ -479,8 +478,8 @@ export function GlobalTradingSettingsCard() {
                   )}
                   <div className="mt-1 text-[11px] text-slate-500 leading-snug">
                     % cap in USD: ~$
-                    {Number(((s?.accountBalance ?? 0) * (maxMarketPercent / 100)).toFixed(2)).toFixed(2)}{" "}
-                    (balance ${Number((s?.accountBalance ?? 0).toFixed(2)).toFixed(2)}).
+                    {Number(((s?.accountBalance ?? 0) * (maxMarketPercent / 100)).toFixed(2)).toFixed(2)} (balance $
+                    {Number((s?.accountBalance ?? 0).toFixed(2)).toFixed(2)}).
                   </div>
                 </div>
                 <div>
@@ -499,8 +498,8 @@ export function GlobalTradingSettingsCard() {
                 </div>
               </div>
               <div className="mt-2 text-[11px] text-slate-500 leading-snug">
-                <span className="text-slate-300 font-medium">How it works:</span> the bot uses the smaller of these two caps.
-                If exceeded, trades are skipped with <span className="text-slate-300">MAX_EXPOSURE_REACHED</span>.
+                <span className="text-slate-300 font-medium">How it works:</span> the bot uses the smaller of these two
+                caps. If exceeded, trades are skipped with <span className="text-slate-300">MAX_EXPOSURE_REACHED</span>.
                 Setting the % cap to <span className="text-slate-300">0</span> effectively blocks all BUYs in any market
                 (USD cap will not apply).
               </div>
@@ -509,9 +508,18 @@ export function GlobalTradingSettingsCard() {
             <div className="mt-4 border-t border-slate-700/50 pt-3">
               <div className="text-xs text-slate-400 font-medium mb-2">Per-wallet settings live below</div>
               <ul className="text-[12px] text-slate-500 space-y-1">
-                <li>- Per-wallet <span className="text-slate-300">Trade size multiplier (%)</span> affects Mirror whale shares mode.</li>
-                <li>- Per-wallet <span className="text-slate-300">Mirror whale USD % override</span> only affects Mirror whale USD % mode.</li>
-                <li>- Per-wallet <span className="text-slate-300">Max unfavorable price move (%)</span> is a BUY-only skip guardrail.</li>
+                <li>
+                  - Per-wallet <span className="text-slate-300">Trade size multiplier (%)</span> affects Mirror whale
+                  shares mode.
+                </li>
+                <li>
+                  - Per-wallet <span className="text-slate-300">Mirror whale USD % override</span> only affects Mirror
+                  whale USD % mode.
+                </li>
+                <li>
+                  - Per-wallet <span className="text-slate-300">Max unfavorable price move (%)</span> is a BUY-only skip
+                  guardrail.
+                </li>
               </ul>
             </div>
           </div>
@@ -625,8 +633,8 @@ export function GlobalTradingSettingsCard() {
             <div>
               <div className="text-sm font-semibold text-white mb-1">Export Trade Data</div>
               <p className="text-xs text-slate-400 leading-relaxed max-w-xl">
-                Download a comprehensive CSV containing all observed trades and what the bot did with each one.
-                Includes dry run vs. live mode, price differences, slippage, fill rates, skip reasons, and more.
+                Download a comprehensive CSV containing all observed trades and what the bot did with each one. Includes
+                dry run vs. live mode, price differences, slippage, fill rates, skip reasons, and more.
               </p>
             </div>
             <div className="flex items-center gap-3 shrink-0">
@@ -634,9 +642,10 @@ export function GlobalTradingSettingsCard() {
                 <label className="text-xs text-slate-400">Days:</label>
                 <select
                   value={exportDays}
-                  onChange={(e) => setExportDays(Number(e.target.value))}
+                  onChange={e => setExportDays(Number(e.target.value))}
                   className="px-2 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-violet-500"
                 >
+                  <option value={1}>1</option>
                   <option value={7}>7</option>
                   <option value={14}>14</option>
                   <option value={30}>30</option>
@@ -659,7 +668,12 @@ export function GlobalTradingSettingsCard() {
                 ) : (
                   <>
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+                      />
                     </svg>
                     Export CSV
                   </>
@@ -668,13 +682,13 @@ export function GlobalTradingSettingsCard() {
             </div>
           </div>
           <div className="mt-3 text-[11px] text-slate-500 leading-snug">
-            <span className="text-slate-300 font-medium">CSV includes:</span> Mode (DRY_RUN/LIVE), observed trade details (time, market, side, price, size),
-            bot action (EXECUTED/SKIPPED/NO_ACTION), skip reasons, executed trade details (requested vs. executed price/size),
-            price differences, fill rate %, slippage, latency, realized P/L, and more.
+            <span className="text-slate-300 font-medium">CSV includes:</span> Mode (DRY_RUN/LIVE), observed trade
+            details (time, market, side, price, size), bot action (EXECUTED/SKIPPED/NO_ACTION), skip reasons, executed
+            trade details (requested vs. executed price/size), price differences, fill rate %, slippage, latency,
+            realized P/L, and more.
           </div>
         </div>
       )}
     </div>
   );
 }
-
