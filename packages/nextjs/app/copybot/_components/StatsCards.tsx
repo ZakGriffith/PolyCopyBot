@@ -383,19 +383,43 @@ export function StatsCards() {
             ))}
           </div>
         </div>
-        <div
-          className={`text-2xl font-bold ${loadingPnl ? "text-slate-500" : getPnlColor(parseFloat(periodPnl?.totalPnl || String(totalPnl)))}`}
-        >
-          {loadingPnl ? "..." : formatPnl(parseFloat(periodPnl?.totalPnl || String(totalPnl)))}
-        </div>
-        <div className="mt-2 flex gap-2 text-xs">
-          <span className={getPnlColor(parseFloat(periodPnl?.realizedPnl || String(realizedPnl)))}>
-            R: {formatPnl(parseFloat(periodPnl?.realizedPnl || String(realizedPnl)))}
-          </span>
-          <span className={getPnlColor(parseFloat(periodPnl?.unrealizedPnl || String(unrealizedPnl)))}>
-            U: {formatPnl(parseFloat(periodPnl?.unrealizedPnl || String(unrealizedPnl)))}
-          </span>
-        </div>
+        {/* Show TRUE P/L (portfolio change) in LIVE mode when initial balance is set */}
+        {!status?.settings?.dryRunMode && globalPnl?.truePnl != null ? (
+          <>
+            <div
+              className={`text-2xl font-bold ${getPnlColor(parseFloat(globalPnl.truePnl))}`}
+              title={`Portfolio: $${parseFloat(globalPnl.currentPortfolio || "0").toFixed(2)} - Started: $${globalPnl.initialWalletBalance?.toFixed(2)}`}
+            >
+              {formatPnl(parseFloat(globalPnl.truePnl))}
+            </div>
+            <div className="mt-2 text-xs space-y-0.5">
+              <div className="flex gap-2">
+                <span className={getPnlColor(realizedPnl)}>R: {formatPnl(realizedPnl)}</span>
+                <span className={getPnlColor(unrealizedPnl)}>U: {formatPnl(unrealizedPnl)}</span>
+              </div>
+              <div className="text-slate-500 text-[10px]">
+                Started: ${globalPnl.initialWalletBalance?.toFixed(2)} → Now: $
+                {parseFloat(globalPnl.currentPortfolio || "0").toFixed(2)}
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div
+              className={`text-2xl font-bold ${loadingPnl ? "text-slate-500" : getPnlColor(parseFloat(periodPnl?.totalPnl || String(totalPnl)))}`}
+            >
+              {loadingPnl ? "..." : formatPnl(parseFloat(periodPnl?.totalPnl || String(totalPnl)))}
+            </div>
+            <div className="mt-2 flex gap-2 text-xs">
+              <span className={getPnlColor(parseFloat(periodPnl?.realizedPnl || String(realizedPnl)))}>
+                R: {formatPnl(parseFloat(periodPnl?.realizedPnl || String(realizedPnl)))}
+              </span>
+              <span className={getPnlColor(parseFloat(periodPnl?.unrealizedPnl || String(unrealizedPnl)))}>
+                U: {formatPnl(parseFloat(periodPnl?.unrealizedPnl || String(unrealizedPnl)))}
+              </span>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Positions & Trades */}

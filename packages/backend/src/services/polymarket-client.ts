@@ -2,10 +2,8 @@ import { config } from "../config/index.js";
 import { RateLimiterManager } from "./rate-limiter.js";
 import {
   PolymarketTrade,
-  PolymarketTradeSchema,
   PolymarketMarket,
   PolymarketMarketSchema,
-  PolymarketPrice,
   GammaMarket,
   GammaMarketSchema,
   TradeSide,
@@ -255,7 +253,7 @@ export class PolymarketClient {
         return [];
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as any;
       const positions = data.value || data;
 
       if (!Array.isArray(positions)) {
@@ -361,7 +359,7 @@ export class PolymarketClient {
         return [];
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as any;
       const trades = data.value || data;
 
       if (!Array.isArray(trades)) {
@@ -439,7 +437,7 @@ export class PolymarketClient {
         return null;
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as any;
       const trades = data.value || data;
 
       if (!Array.isArray(trades)) {
@@ -839,7 +837,7 @@ export class PolymarketClient {
         throw new Error(`Failed to fetch price: ${response.status}`);
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as any;
 
       // Response is { price: "0.xx" }
       const price = data.price;
@@ -909,7 +907,7 @@ export class PolymarketClient {
         throw new Error(`Failed to fetch prices: ${response.status}`);
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as Record<string, unknown>;
 
       for (const tokenId of uncachedIds) {
         const price = data[tokenId];
@@ -1132,8 +1130,8 @@ export class PolymarketClient {
     try {
       const client = this.getClobClient();
       const size = parseFloat(params.size);
-      // SDK uses string enum: "BUY" or "SELL"
-      const side = params.side.toUpperCase() as "BUY" | "SELL";
+      // SDK uses string enum: "BUY" or "SELL" - cast to any to avoid SDK type mismatch
+      const side = params.side.toUpperCase() as any;
 
       let result: any;
 
@@ -1201,10 +1199,11 @@ export class PolymarketClient {
         if (!currentPrice) {
           throw new Error("Could not fetch current price for order");
         }
+        // createAndPostMarketOrder uses 'amount' not 'size'
         const order = {
           tokenID: params.tokenId,
           price: parseFloat(currentPrice),
-          size: size,
+          amount: size,
           side: side,
         };
         console.log(
@@ -1368,7 +1367,7 @@ export class PolymarketClient {
         throw new Error(`Failed to get order status: ${response.status}`);
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as any;
 
       return {
         status: data.status,
@@ -1434,7 +1433,7 @@ export class PolymarketClient {
         throw new Error(`Failed to redeem: ${response.status} - ${error}`);
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as any;
 
       return {
         success: true,
@@ -1460,12 +1459,26 @@ export class PolymarketClient {
       max: number;
       refillRatePerSec: number;
       timeToFullMs: number;
+      callsLastSecond: number;
+      callsLast5Seconds: number;
+      callsLast10Seconds: number;
+      callsLastMinute: number;
+      limitPerSecond: number;
+      limitPerMinute: number;
+      recentCallTimestamps: number[];
     };
     trade: {
       available: number;
       max: number;
       refillRatePerSec: number;
       timeToFullMs: number;
+      callsLastSecond: number;
+      callsLast5Seconds: number;
+      callsLast10Seconds: number;
+      callsLastMinute: number;
+      limitPerSecond: number;
+      limitPerMinute: number;
+      recentCallTimestamps: number[];
     };
   } {
     return this.rateLimiter.getDetailedStatus();
@@ -1565,12 +1578,6 @@ export class PolymarketClient {
     return headers;
   }
 
-  private getTradeHeaders(): Record<string, string> {
-    // Legacy method - kept for backward compatibility in case anything imports it later.
-    // Prefer getL2AuthHeaders(method, path, body).
-    return this.getL2AuthHeaders("POST", "/orders", "");
-  }
-
   /**
    * Get active markets for testing
    */
@@ -1595,7 +1602,7 @@ export class PolymarketClient {
         throw new Error(`Failed to fetch markets: ${response.status}`);
       }
 
-      const data = await response.json();
+      const data = (await response.json()) as any[];
 
       // Parse and return market info with outcomes
       return (data || []).map((market: any) => {

@@ -53,6 +53,7 @@ export function GlobalTradingSettingsCard() {
   const [allowMarketCrypto, setAllowMarketCrypto] = useState<boolean>(s?.allowMarketCrypto ?? true);
   const [allowMarketPolitics, setAllowMarketPolitics] = useState<boolean>(s?.allowMarketPolitics ?? true);
   const [allowMarketOther, setAllowMarketOther] = useState<boolean>(s?.allowMarketOther ?? true);
+  const [ignoreExposureCaps, setIgnoreExposureCaps] = useState<boolean>(s?.ignoreExposureCaps ?? false);
 
   const [saveState, setSaveState] = useState<"idle" | "saving" | "success" | "error">("idle");
   const [saveMessage, setSaveMessage] = useState<string>("");
@@ -82,6 +83,7 @@ export function GlobalTradingSettingsCard() {
     setAllowMarketCrypto(s.allowMarketCrypto ?? true);
     setAllowMarketPolitics(s.allowMarketPolitics ?? true);
     setAllowMarketOther(s.allowMarketOther ?? true);
+    setIgnoreExposureCaps(s.ignoreExposureCaps ?? false);
   }, [s]);
 
   const verifySavedSettings = (latest: typeof s, next: Record<string, unknown>) => {
@@ -134,6 +136,7 @@ export function GlobalTradingSettingsCard() {
         allowMarketCrypto,
         allowMarketPolitics,
         allowMarketOther,
+        ignoreExposureCaps,
       };
 
       const result = await updateSettings(payload);
@@ -503,6 +506,29 @@ export function GlobalTradingSettingsCard() {
                 Setting the % cap to <span className="text-slate-300">0</span> effectively blocks all BUYs in any market
                 (USD cap will not apply).
               </div>
+
+              <div className="mt-3 flex items-center justify-between">
+                <div>
+                  <div className="text-slate-200 text-sm font-medium">Bypass exposure caps</div>
+                  <div className="text-xs text-slate-500">Ignore per-market caps (balance check still applies)</div>
+                </div>
+                <button
+                  onClick={() => setIgnoreExposureCaps(v => !v)}
+                  className={`w-12 h-6 rounded-full transition-colors ${ignoreExposureCaps ? "bg-orange-500" : "bg-slate-600"}`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white transform transition-transform ${
+                      ignoreExposureCaps ? "translate-x-6" : "translate-x-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
+              {ignoreExposureCaps && (
+                <div className="mt-2 text-[11px] text-orange-300 bg-orange-500/10 border border-orange-500/30 rounded-lg px-2 py-1.5">
+                  ⚠️ Exposure caps disabled - you can invest unlimited amounts per market (as long as you have the
+                  funds).
+                </div>
+              )}
             </div>
 
             <div className="mt-4 border-t border-slate-700/50 pt-3">

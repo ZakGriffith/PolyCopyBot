@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { config as dotenvConfig } from "dotenv";
 import path from "path";
-import { fileURLToPath } from "url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenvConfig({ path: path.join(__dirname, "../../.env"), override: true });
+// Load env from the backend package root
+const envPath = path.resolve(process.cwd(), ".env");
+dotenvConfig({ path: envPath, override: true });
 
 const envSchema = z.object({
   // Database

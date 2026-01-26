@@ -7,7 +7,6 @@ import {
   executedTrades,
   skippedTrades,
   pnlSnapshots,
-  observedTrades,
 } from "../db/schema.js";
 import { eq, and, sql, desc, isNull } from "drizzle-orm";
 import { config } from "../config/index.js";
@@ -329,6 +328,8 @@ export class SystemService {
       ignoreExposureCaps: settings.ignore_exposure_caps === true,
       // Trade execution mode: LIMIT (default, fetch price first) or MARKET (true market order)
       tradeExecutionMode: (settings.trade_execution_mode as any) || "LIMIT",
+      // Initial wallet balance for TRUE P/L calculation
+      initialWalletBalance: Number(settings.initial_wallet_balance) || undefined,
     };
   }
 
@@ -371,6 +372,7 @@ export class SystemService {
       mirrorWhaleUsdPercent: "mirror_whale_usd_percent",
       ignoreExposureCaps: "ignore_exposure_caps",
       tradeExecutionMode: "trade_execution_mode",
+      initialWalletBalance: "initial_wallet_balance",
     };
 
     for (const [key, value] of Object.entries(settings)) {
@@ -708,7 +710,7 @@ export class SystemService {
    * Get dashboard statistics
    */
   async getDashboardStats(): Promise<{
-    globalPnl: Awaited<ReturnType<typeof this.calculateGlobalPnl>>;
+    globalPnl: Awaited<ReturnType<SystemService["calculateGlobalPnl"]>>;
     settings: SystemSettings;
     recentTrades: number;
     recentSkipped: number;

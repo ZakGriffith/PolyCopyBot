@@ -7,7 +7,7 @@ import {
   positions,
   skippedTrades,
 } from "../db/schema.js";
-import { eq, and, isNull, desc } from "drizzle-orm";
+import { eq, and, isNull } from "drizzle-orm";
 import { getPolymarketClient } from "./polymarket-client.js";
 import { config } from "../config/index.js";
 import {
@@ -17,13 +17,8 @@ import {
   PolymarketTrade,
   toDecimal,
   calculatePercentScaledSize,
-  calculateSmartBuySize,
-  calculateBalanceBasedSize,
-  checkMarketExposure,
-  SystemSettings,
   SkipReason,
 } from "../types/index.js";
-import { sql } from "drizzle-orm";
 import { Queue } from "bullmq";
 import Decimal from "decimal.js";
 import { classifyMarketType } from "../utils/marketClassification.js";
@@ -293,8 +288,9 @@ export class WatcherService {
     });
 
     // If we discovered a proxy wallet and don't have one stored, save it
-    if (!address.proxyWallet && trades.length > 0 && trades[0].taker) {
-      const discoveredProxyWallet = trades[0].taker.toLowerCase();
+    const firstTrade = trades[0];
+    if (!address.proxyWallet && firstTrade && firstTrade.taker) {
+      const discoveredProxyWallet = firstTrade.taker.toLowerCase();
       if (discoveredProxyWallet.startsWith("0x")) {
         await db
           .update(watchedAddresses)
@@ -475,8 +471,9 @@ export class WatcherService {
     address: typeof watchedAddresses.$inferSelect;
     reason: SkipReason;
     details?: unknown;
+    currentPrice?: string | null;
   }): Promise<void> {
-    const { observed, address, reason, details } = params;
+    const { observed, address, reason, details, currentPrice } = params;
 
     // Idempotency: if we already recorded a skip for this observed trade, don't duplicate.
     const existing = await db
@@ -493,7 +490,7 @@ export class WatcherService {
       reason,
       details: details ?? null,
       sourcePrice: observed.price,
-      currentPrice: null,
+      currentPrice: currentPrice ?? null,
       priceDeviation: null,
       thresholdAtTime: null,
       createdAt: new Date(),
@@ -544,7 +541,8 @@ export class WatcherService {
 
       // Determine trade side - check for REDEEM type first
       let side: TradeSide = (trade.side || "BUY") as TradeSide;
-      if (trade.type === "REDEEM" || trade.type === "redeem") {
+      const tradeAny = trade as any;
+      if (tradeAny.type === "REDEEM" || tradeAny.type === "redeem") {
         side = "REDEEM";
       }
 
@@ -570,40 +568,17 @@ export class WatcherService {
    * Get outcome name from market metadata
    */
   private getOutcomeName(
-    market: { outcomes?: string[] } | null,
-    outcomeId: string,
+    market: { outcomes?: string | string[] } | null,
+    _outcomeId: string,
   ): string | undefined {
     if (!market?.outcomes) return undefined;
+    // Handle both string and array outcomes
+    const outcomes =
+      typeof market.outcomes === "string"
+        ? JSON.parse(market.outcomes)
+        : market.outcomes;
     // This is a simplification - actual mapping would depend on token structure
-    return market.outcomes[0];
-  }
-
-  /**
-   * Get position sizing settings from system state (with config fallback)
-   */
-  private async getPositionSizingSettings(): Promise<{
-    accountBalance: number;
-    tradePercent: number;
-    maxMarketPercent: number;
-    tradingBasePnlOffset: number;
-  }> {
-    // IMPORTANT: In live mode, accountBalance must reflect the real on-chain USDC.e wallet balance.
-    // SystemService.getSettings() already implements:
-    // - dry-run: DB-configured simulated balance
-    // - live: on-chain USDC.e balance (cached)
-    const { getSystemService } = await import("./system.js");
-    const settings = await getSystemService().getSettings();
-
-    return {
-      accountBalance:
-        Number(settings.accountBalance) || config.positionSizing.accountBalance,
-      tradePercent:
-        Number(settings.tradePercent) || config.positionSizing.tradePercent,
-      maxMarketPercent:
-        Number(settings.maxMarketPercent) ||
-        config.positionSizing.maxMarketPercent,
-      tradingBasePnlOffset: Number(settings.tradingBasePnlOffset) || 0,
-    };
+    return outcomes[0];
   }
 
   /**
@@ -612,32 +587,6 @@ export class WatcherService {
    * We use the real USDC.e balance, not a calculated value that subtracts P/L.
    * This ensures you can always trade with your available funds regardless of past losses.
    */
-  private async getTradingBase(): Promise<{
-    tradingBase: number;
-    settings: {
-      accountBalance: number;
-      tradePercent: number;
-      maxMarketPercent: number;
-    };
-  }> {
-    const settings = await this.getPositionSizingSettings();
-
-    // Use actual wallet balance for position sizing
-    // This is fetched from the blockchain periodically by the system service
-    const tradingBase = settings.accountBalance;
-    return { tradingBase, settings };
-  }
-
-  /**
-   * Get current exposure in a specific market
-   */
-  private async getMarketExposure(marketId: string): Promise<number> {
-    const result = await db
-      .select({ total: sql<string>`COALESCE(SUM(total_cost::numeric), 0)` })
-      .from(positions)
-      .where(and(eq(positions.marketId, marketId), eq(positions.isOpen, true)));
-    return parseFloat(result[0]?.total || "0");
-  }
 
   /**
    * Create an execution intent for the observed trade
@@ -669,6 +618,18 @@ export class WatcherService {
       const tradeAgeSec = tradeAgeMs / 1000;
 
       if (tradeAgeSec > buyMaxAgeSeconds) {
+        // Fetch current price to show in the UI
+        let currentPrice: string | null = null;
+        try {
+          const price = await this.client.getPrice(
+            observed.outcomeId,
+            observed.side.toLowerCase() as "buy" | "sell",
+          );
+          if (price) currentPrice = price;
+        } catch {
+          // Ignore price fetch errors for skip logging
+        }
+
         console.log(
           `[Watcher] Trade detected too late (${tradeAgeSec.toFixed(1)}s > ${buyMaxAgeSeconds}s limit), skipping BUY`,
         );
@@ -682,7 +643,9 @@ export class WatcherService {
             maxAgeSeconds: buyMaxAgeSeconds,
             whaleTradeTime: observed.executedAt.toISOString(),
             detectedAt: new Date().toISOString(),
+            priceAtDetection: currentPrice,
           },
+          currentPrice,
         });
         return;
       }
@@ -933,13 +896,11 @@ export class WatcherService {
         )
         .limit(1);
 
-      if (
-        ourPosition.length > 0 &&
-        toDecimal(ourPosition[0].size).greaterThan(0)
-      ) {
-        const ourSize = toDecimal(ourPosition[0].size);
+      const ourPos = ourPosition[0];
+      if (ourPos && toDecimal(ourPos.size).greaterThan(0)) {
+        const ourSize = toDecimal(ourPos.size);
         const theirSellSize = toDecimal(observed.size);
-        const avgEntry = toDecimal(ourPosition[0].averageEntryPrice);
+        const avgEntry = toDecimal(ourPos.averageEntryPrice);
         const sellPrice = toDecimal(observed.price);
         const sellSizingMode = String(
           (await this.getSystemState("sell_sizing_mode")) || "PROPORTIONAL",
@@ -1070,7 +1031,7 @@ export class WatcherService {
               );
             } else {
               // They sold their entire position - we sell ours too
-              scaledSize = ourPosition[0].size;
+              scaledSize = ourPos.size;
               console.log(
                 `[Watcher] ${observed.side}: Whale exited completely - selling ALL our ${scaledSize} shares`,
               );
@@ -1229,10 +1190,6 @@ export class WatcherService {
       .limit(1);
 
     return result[0]?.value;
-  }
-
-  private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }
 

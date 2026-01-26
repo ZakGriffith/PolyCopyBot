@@ -49,7 +49,7 @@ export function ReconciliationCard() {
       } else {
         setError(data.error || "Failed to run reconciliation");
       }
-    } catch (err) {
+    } catch {
       setError("Failed to connect to backend");
     } finally {
       setIsLoading(false);
@@ -68,11 +68,13 @@ export function ReconciliationCard() {
         setResult(data.data.reconciliation);
         setLastCheck(new Date());
         // Show success message
-        alert(`Fixed: Imported ${data.data.fixes.imported} positions, closed ${data.data.fixes.closed} stale positions`);
+        alert(
+          `Fixed: Imported ${data.data.fixes.imported} positions, closed ${data.data.fixes.closed} stale positions`,
+        );
       } else {
         setError(data.error || "Failed to fix discrepancies");
       }
-    } catch (err) {
+    } catch {
       setError("Failed to connect to backend");
     } finally {
       setIsFixing(false);
@@ -91,9 +93,7 @@ export function ReconciliationCard() {
           {result && (
             <span
               className={`px-2 py-0.5 rounded text-xs font-medium ${
-                isHealthy
-                  ? "bg-emerald-500/20 text-emerald-400"
-                  : "bg-amber-500/20 text-amber-400"
+                isHealthy ? "bg-emerald-500/20 text-emerald-400" : "bg-amber-500/20 text-amber-400"
               }`}
             >
               {isHealthy ? "✓ Synced" : `⚠ ${result.missingInDb.length + result.missingOnChain.length} issues`}
@@ -121,14 +121,12 @@ export function ReconciliationCard() {
       </div>
 
       {error && (
-        <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm">
-          {error}
-        </div>
+        <div className="mb-4 p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm">{error}</div>
       )}
 
       {!result && !isLoading && (
         <div className="text-slate-400 text-sm">
-          Click "Check Sync" to compare database with actual Polymarket holdings
+          Click &quot;Check Sync&quot; to compare database with actual Polymarket holdings
         </div>
       )}
 
@@ -138,29 +136,21 @@ export function ReconciliationCard() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div className="bg-slate-800/50 rounded-lg p-3">
               <div className="text-slate-400 text-xs">On-Chain Total</div>
-              <div className="text-emerald-400 font-mono font-bold">
-                ${result.summary.totalOnChain.toFixed(2)}
-              </div>
+              <div className="text-emerald-400 font-mono font-bold">${result.summary.totalOnChain.toFixed(2)}</div>
             </div>
             <div className="bg-slate-800/50 rounded-lg p-3">
               <div className="text-slate-400 text-xs">Database Total</div>
-              <div className="text-cyan-400 font-mono font-bold">
-                ${result.summary.totalDatabase.toFixed(2)}
-              </div>
+              <div className="text-cyan-400 font-mono font-bold">${result.summary.totalDatabase.toFixed(2)}</div>
             </div>
             <div className="bg-slate-800/50 rounded-lg p-3">
               <div className="text-slate-400 text-xs">Wallet USDC</div>
-              <div className="text-white font-mono font-bold">
-                ${result.summary.walletBalance.toFixed(2)}
-              </div>
+              <div className="text-white font-mono font-bold">${result.summary.walletBalance.toFixed(2)}</div>
             </div>
             <div className="bg-slate-800/50 rounded-lg p-3">
               <div className="text-slate-400 text-xs">Discrepancy</div>
               <div
                 className={`font-mono font-bold ${
-                  Math.abs(result.summary.discrepancy) < 1
-                    ? "text-emerald-400"
-                    : "text-amber-400"
+                  Math.abs(result.summary.discrepancy) < 1 ? "text-emerald-400" : "text-amber-400"
                 }`}
               >
                 ${result.summary.discrepancy.toFixed(2)}
@@ -212,18 +202,14 @@ export function ReconciliationCard() {
                   </div>
                 ))}
                 {result.missingOnChain.length > 5 && (
-                  <div className="text-xs text-slate-500">
-                    ...and {result.missingOnChain.length - 5} more
-                  </div>
+                  <div className="text-xs text-slate-500">...and {result.missingOnChain.length - 5} more</div>
                 )}
               </div>
             </div>
           )}
 
           {lastCheck && (
-            <div className="text-xs text-slate-500 mt-2">
-              Last checked: {lastCheck.toLocaleTimeString()}
-            </div>
+            <div className="text-xs text-slate-500 mt-2">Last checked: {lastCheck.toLocaleTimeString()}</div>
           )}
         </div>
       )}

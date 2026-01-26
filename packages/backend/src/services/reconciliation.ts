@@ -9,7 +9,6 @@ import { db } from "../db/index.js";
 import { positions } from "../db/schema.js";
 import { eq, and } from "drizzle-orm";
 import { getOnChainRedeemerService } from "./onchain-redeemer.js";
-import { config } from "../config/index.js";
 
 export interface ReconciliationResult {
   timestamp: Date;
@@ -233,7 +232,7 @@ export class ReconciliationService {
           continue;
         }
 
-        const defaultAddr = activeAddrs[0];
+        const defaultAddr = activeAddrs[0]!;
 
         await db.insert(positions).values({
           watchedAddressId: defaultAddr.id,

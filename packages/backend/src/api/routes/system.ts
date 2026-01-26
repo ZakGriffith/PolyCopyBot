@@ -88,11 +88,24 @@ app.get("/status", async (c) => {
       lastStreamReceivedAt: streamLatency[0]?.lastAt ?? null,
     };
 
+    // Calculate TRUE P/L = Current Portfolio - Initial Balance
+    // This shows actual money gained/lost, not just position P/L
+    const openPositionsCost = parseFloat(globalPnl.openPositionsCost || "0");
+    const currentPortfolio = walletBalance + openPositionsCost;
+    const initialBalance = settings.initialWalletBalance || 0;
+    const truePnl = initialBalance > 0 ? currentPortfolio - initialBalance : null;
+
     return c.json({
       success: true,
       data: {
         settings,
-        globalPnl,
+        globalPnl: {
+          ...globalPnl,
+          // Add TRUE P/L (portfolio change from start) alongside position P/L
+          truePnl: truePnl !== null ? truePnl.toFixed(8) : null,
+          initialWalletBalance: initialBalance || null,
+          currentPortfolio: currentPortfolio.toFixed(8),
+        },
         rateLimiterStatus,
         rateLimiterDetailed,
         tradeStream: {
@@ -934,24 +947,20 @@ app.get(
       const { page, limit, unresolvedOnly } = c.req.valid("query");
       const offset = (page - 1) * limit;
 
-      let query = db
-        .select()
-        .from(systemErrors)
-        .orderBy(desc(systemErrors.createdAt))
-        .limit(limit)
-        .offset(offset);
-
-      if (unresolvedOnly) {
-        query = db
-          .select()
-          .from(systemErrors)
-          .where(eq(systemErrors.resolved, false))
-          .orderBy(desc(systemErrors.createdAt))
-          .limit(limit)
-          .offset(offset);
-      }
-
-      const errors = await query;
+      const errors = unresolvedOnly
+        ? await db
+            .select()
+            .from(systemErrors)
+            .where(eq(systemErrors.resolved, false))
+            .orderBy(desc(systemErrors.createdAt))
+            .limit(limit)
+            .offset(offset)
+        : await db
+            .select()
+            .from(systemErrors)
+            .orderBy(desc(systemErrors.createdAt))
+            .limit(limit)
+            .offset(offset);
 
       return c.json({
         success: true,
@@ -994,7 +1003,7 @@ app.post("/errors/:id/resolve", async (c) => {
  */
 app.delete("/errors", async (c) => {
   try {
-    const result = await db.delete(systemErrors);
+    await db.delete(systemErrors);
 
     return c.json({
       success: true,
@@ -1131,11 +1140,11 @@ app.post("/reset", async (c) => {
     // Import tables
     const {
       observedTrades,
-      executionIntents,
+      executionIntents: _executionIntents,
       executedTrades,
       skippedTrades,
-      positions,
-      pnlSnapshots,
+      positions: _positions,
+      pnlSnapshots: _pnlSnapshots,
       tradeArchive,
       watchedAddresses,
       systemState,
@@ -1878,7 +1887,7 @@ app.get("/test-api-credentials", async (c) => {
     try {
       // Test by getting current prices for a known market
       const testMarket = "0x1234"; // Dummy - will fail but tests auth
-      await client.getCurrentPrice(testMarket);
+      await client.getPrice(testMarket, "buy");
       readAccess = true;
     } catch (error: any) {
       // If error is NOT auth-related, read access works
@@ -2152,7 +2161,6 @@ app.post("/approve-usdc", async (c) => {
       );
     }
 
-    const balance = balanceE;
     const balanceFormatted = balanceEFormatted;
     const usdc = usdcE;
 

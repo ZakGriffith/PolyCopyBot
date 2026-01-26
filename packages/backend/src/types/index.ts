@@ -231,6 +231,8 @@ export const SystemSettingsSchema = z.object({
   ignoreExposureCaps: z.boolean(),
   // Trade execution mode: LIMIT (fetch price first, place at that price) or MARKET (true market order)
   tradeExecutionMode: TradeExecutionMode,
+  // Initial wallet balance for calculating TRUE P/L (portfolio change from start)
+  initialWalletBalance: z.number().min(0).optional(),
 });
 export type SystemSettings = z.infer<typeof SystemSettingsSchema>;
 

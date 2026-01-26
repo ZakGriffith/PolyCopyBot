@@ -16,24 +16,18 @@ const streamNavItems = [
   { href: "/copybot/stream-traders", label: "Stream Traders" },
 ];
 
-const otherNavItems = [
-  { href: "/copybot/performance", label: "📊 Performance" },
-];
+const otherNavItems = [{ href: "/copybot/performance", label: "📊 Performance" }];
 
 export function CopyBotNavigation() {
   const pathname = usePathname();
   const { status } = useCopyBotStore();
   const tradeStreamEnabled = status?.tradeStream?.enabled ?? false;
 
-  const navItems = [
-    ...coreNavItems,
-    ...(tradeStreamEnabled ? streamNavItems : []),
-    ...otherNavItems,
-  ];
+  const navItems = [...coreNavItems, ...(tradeStreamEnabled ? streamNavItems : []), ...otherNavItems];
 
   return (
     <nav className="flex gap-2 mb-6 flex-wrap">
-      {navItems.map((item) => {
+      {navItems.map(item => {
         const isActive = pathname === item.href;
         return (
           <Link
@@ -52,4 +46,3 @@ export function CopyBotNavigation() {
     </nav>
   );
 }
-

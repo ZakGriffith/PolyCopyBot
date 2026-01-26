@@ -69,6 +69,10 @@ export interface GlobalPnl {
   totalTradesCount: number;
   addressesCount: number;
   activeAddressesCount: number;
+  // TRUE P/L = Current Portfolio - Initial Balance (actual money gained/lost)
+  truePnl?: string | null;
+  initialWalletBalance?: number | null;
+  currentPortfolio?: string;
 }
 
 interface RateLimiterDetail {

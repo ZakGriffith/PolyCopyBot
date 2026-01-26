@@ -116,14 +116,6 @@ app.get("/performance-comparison", async (c) => {
           .orderBy(desc(observedTrades.executedAt))
           .limit(100);
 
-        // Get executed trades (limited for performance)
-        const executed = await db
-          .select()
-          .from(executedTrades)
-          .where(eq(executedTrades.watchedAddressId, addr.id))
-          .orderBy(desc(executedTrades.executedAt))
-          .limit(100);
-
         // Get skipped trades for reason analysis
         const skipped = await db
           .select()
@@ -237,7 +229,7 @@ app.get("/performance-comparison", async (c) => {
             address: addr.address,
             label: addr.label,
             proxyWallet: addr.proxyWallet,
-            isEnabled: addr.isEnabled,
+            isEnabled: addr.executionEnabled,
           },
           whale: {
             totalObserved: observedCount,

@@ -5,11 +5,6 @@ export const metadata: Metadata = {
   description: "Copy trades from top Polymarket traders automatically",
 };
 
-export default function CopyBotLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function CopyBotLayout({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
-

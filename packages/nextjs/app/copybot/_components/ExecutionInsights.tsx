@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-
 import { API_URL } from "../_utils/apiUrl";
 
 type ExecutionQuality = {
@@ -43,7 +42,7 @@ export function ExecutionInsights() {
         const bJson = await bRes.json();
         if (qJson.success) setQuality(qJson.data);
         if (bJson.success) setBreakdown(bJson.data.breakdown || []);
-      } catch (e) {
+      } catch {
         setError("Failed to load analytics");
       } finally {
         setIsLoading(false);
@@ -136,7 +135,9 @@ export function ExecutionInsights() {
                   <tr key={`${r.marketType}-${r.expiryBucket}-${idx}`}>
                     <td className="py-2 text-white">{r.marketType}</td>
                     <td className="py-2 text-slate-300">{r.expiryBucket}</td>
-                    <td className={`py-2 text-right font-mono ${r.totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                    <td
+                      className={`py-2 text-right font-mono ${r.totalPnl >= 0 ? "text-emerald-400" : "text-red-400"}`}
+                    >
                       {r.totalPnl >= 0 ? "+" : ""}${r.totalPnl.toFixed(2)}
                     </td>
                     <td className="py-2 text-right text-slate-300 font-mono">${r.totalCost.toFixed(2)}</td>
@@ -154,4 +155,3 @@ export function ExecutionInsights() {
     </div>
   );
 }
-

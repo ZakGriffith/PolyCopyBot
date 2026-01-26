@@ -1,5 +1,4 @@
 import Link from "next/link";
-
 import { API_URL } from "../../_utils/apiUrl";
 
 type ObservedTrade = {
@@ -24,8 +23,9 @@ type ObservedTrade = {
   };
 };
 
-export default async function ObservedTradePage({ params }: { params: { id: string } }) {
-  const res = await fetch(`${API_URL}/api/trades/observed/${params.id}`, { cache: "no-store" });
+export default async function ObservedTradePage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const res = await fetch(`${API_URL}/api/trades/observed/${id}`, { cache: "no-store" });
   const json = await res.json();
 
   if (!json?.success) {
@@ -51,7 +51,9 @@ export default async function ObservedTradePage({ params }: { params: { id: stri
 
   const profile = trade.watchedAddress?.proxyWallet || trade.watchedAddress?.address || "";
   const profileUrl = profile ? `https://polymarket.com/profile/${profile}` : null;
-  const eventUrl = trade.marketSlug ? `https://polymarket.com/event/${trade.marketSlug}` : `https://polymarket.com/event?c=${trade.marketId}`;
+  const eventUrl = trade.marketSlug
+    ? `https://polymarket.com/event/${trade.marketSlug}`
+    : `https://polymarket.com/event?c=${trade.marketId}`;
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900">
@@ -67,17 +69,15 @@ export default async function ObservedTradePage({ params }: { params: { id: stri
           <div className="flex items-start justify-between gap-4">
             <div>
               <h1 className="text-xl font-bold text-white">Triggering observed trade</h1>
-              <p className="text-slate-400 text-sm">
-                {executedAt ? executedAt.toLocaleString() : "—"}
-              </p>
+              <p className="text-slate-400 text-sm">{executedAt ? executedAt.toLocaleString() : "—"}</p>
             </div>
             <span
               className={`px-2 py-1 rounded text-xs font-medium ${
                 trade.side === "BUY"
                   ? "bg-emerald-500/20 text-emerald-400"
                   : trade.side === "SELL"
-                  ? "bg-red-500/20 text-red-400"
-                  : "bg-purple-500/20 text-purple-400"
+                    ? "bg-red-500/20 text-red-400"
+                    : "bg-purple-500/20 text-purple-400"
               }`}
             >
               {trade.side}
@@ -104,9 +104,7 @@ export default async function ObservedTradePage({ params }: { params: { id: stri
 
             <div className="bg-slate-800/40 border border-slate-700/40 rounded-lg p-4">
               <div className="text-slate-400 text-xs mb-1">Market</div>
-              <div className="text-white break-words">
-                {trade.marketQuestion || trade.marketId}
-              </div>
+              <div className="text-white break-words">{trade.marketQuestion || trade.marketId}</div>
               <div className="text-slate-400 text-xs mt-1">{trade.outcomeName || "—"}</div>
               <a
                 href={eventUrl}
@@ -120,15 +118,9 @@ export default async function ObservedTradePage({ params }: { params: { id: stri
 
             <div className="bg-slate-800/40 border border-slate-700/40 rounded-lg p-4">
               <div className="text-slate-400 text-xs mb-1">Trade</div>
-              <div className="text-white font-mono">
-                Size: {Number(trade.size).toFixed(4)}
-              </div>
-              <div className="text-white font-mono">
-                Price: ${Number(trade.price).toFixed(4)}
-              </div>
-              <div className="text-white font-mono">
-                Value: ${Number(trade.totalValue).toFixed(4)}
-              </div>
+              <div className="text-white font-mono">Size: {Number(trade.size).toFixed(4)}</div>
+              <div className="text-white font-mono">Price: ${Number(trade.price).toFixed(4)}</div>
+              <div className="text-white font-mono">Value: ${Number(trade.totalValue).toFixed(4)}</div>
             </div>
 
             <div className="bg-slate-800/40 border border-slate-700/40 rounded-lg p-4">
@@ -143,4 +135,3 @@ export default async function ObservedTradePage({ params }: { params: { id: stri
     </div>
   );
 }
-

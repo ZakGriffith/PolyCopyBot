@@ -2128,7 +2128,7 @@ app.get(
               .from(watchedAddresses)
               .where(eq(watchedAddresses.id, watchedAddressId))
               .limit(1);
-            if (addrResult.length > 0) {
+            if (addrResult.length > 0 && addrResult[0]) {
               addressFilter = addrResult[0].address;
             }
           }
