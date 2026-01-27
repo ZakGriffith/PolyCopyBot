@@ -951,8 +951,11 @@ export class PolymarketClient {
     const { getSystemService } = await import("./system.js");
     const settings = await getSystemService().getSettings();
 
-    // Get trade execution mode
-    const executionMode = settings.tradeExecutionMode || "LIMIT";
+    // Get trade execution mode (handle legacy "MARKET" -> "MARKET_FOK")
+    // Cast to string first since DB may contain legacy "MARKET" value
+    const rawMode = (settings.tradeExecutionMode as string) || "LIMIT";
+    let executionMode: "LIMIT" | "MARKET_FOK" | "MARKET_FAK" =
+      rawMode === "MARKET" ? "MARKET_FOK" : (rawMode as "LIMIT" | "MARKET_FOK" | "MARKET_FAK");
 
     if (settings.dryRunMode && !params.forceLive) {
       // =========================================================================
@@ -1032,9 +1035,9 @@ export class PolymarketClient {
       const simulatedLatencyMs = await simulateLatency();
       const totalLatencyMs = Date.now() - startTime;
 
-      if (executionMode === "MARKET") {
+      if (executionMode === "MARKET_FOK" || executionMode === "MARKET_FAK") {
         // =========================================================================
-        // TRUE MARKET ORDER SIMULATION
+        // MARKET ORDER SIMULATION (FOK or FAK)
         // =========================================================================
         // Market orders sweep the orderbook and can experience slippage
         // We simulate this by adding random slippage to the fill price
@@ -1066,10 +1069,18 @@ export class PolymarketClient {
 
         const simulatedFillPrice = marketPriceNum * slippageMultiplier;
 
-        console.log("[PolymarketClient] DRY RUN - TRUE MARKET ORDER:", {
-          mode: "MARKET",
+        // FAK can have partial fills - simulate 70-100% fill rate
+        const isFAK = executionMode === "MARKET_FAK";
+        const fillRate = isFAK ? 0.7 + Math.random() * 0.3 : 1.0; // FAK: 70-100%, FOK: 100%
+        const filledSize = (sizeNum * fillRate).toFixed(8);
+
+        console.log(`[PolymarketClient] DRY RUN - MARKET ORDER (${executionMode}):`, {
+          mode: executionMode,
+          orderType: isFAK ? "FAK (Fill and Kill)" : "FOK (Fill or Kill)",
           side: params.side,
-          size: params.size,
+          requestedSize: params.size,
+          filledSize: filledSize,
+          fillRate: `${(fillRate * 100).toFixed(1)}%`,
           whalePrice: `$${whalePriceNum.toFixed(4)}`,
           currentMarketPrice: `$${marketPriceNum.toFixed(4)}`,
           slippagePct: `${slippagePct.toFixed(2)}%`,
@@ -1082,19 +1093,20 @@ export class PolymarketClient {
         });
 
         return {
-          orderId: `dry-run-market-${Date.now()}`,
+          orderId: `dry-run-market-${executionMode.toLowerCase()}-${Date.now()}`,
           status: "simulated",
-          filledSize: params.size, // FOK = 100% fill or nothing
+          filledSize: filledSize,
           avgPrice: simulatedFillPrice.toFixed(8), // Fill price includes slippage
         };
       } else {
         // =========================================================================
-        // LIMIT ORDER SIMULATION (current behavior)
+        // LIMIT ORDER SIMULATION (GTC - Good Till Cancelled)
         // =========================================================================
         // We place at current market price, no slippage simulation
 
-        console.log("[PolymarketClient] DRY RUN - LIMIT ORDER (FOK):", {
+        console.log("[PolymarketClient] DRY RUN - LIMIT ORDER (GTC):", {
           mode: "LIMIT",
+          orderType: "GTC (Good Till Cancelled)",
           side: params.side,
           size: params.size,
           whalePrice: `$${whalePriceNum.toFixed(4)}`,
@@ -1109,7 +1121,7 @@ export class PolymarketClient {
         return {
           orderId: `dry-run-limit-${Date.now()}`,
           status: "simulated",
-          filledSize: params.size, // FOK = 100% fill or nothing
+          filledSize: params.size, // Assume full fill for limit at market price
           avgPrice: currentPrice, // Execute at current market price (no slippage)
         };
       }
@@ -1135,10 +1147,13 @@ export class PolymarketClient {
 
       let result: any;
 
-      if (executionMode === "MARKET") {
+      if (executionMode === "MARKET_FOK" || executionMode === "MARKET_FAK") {
         // =========================================================================
-        // TRUE MARKET ORDER (FOK - Fill or Kill)
+        // MARKET ORDER (FOK or FAK)
         // =========================================================================
+        // FOK (Fill or Kill): Must fill 100% immediately or cancel entirely
+        // FAK (Fill and Kill / IOC): Fill what's available, cancel the rest
+        //
         // Uses createAndPostMarketOrder which is a true market order
         // - For BUY: amount = USD to spend (SDK calculates shares from orderbook)
         // - For SELL: amount = shares to sell
@@ -1159,19 +1174,27 @@ export class PolymarketClient {
           ? size * parseFloat(currentPrice) // USD to spend
           : size; // Shares to sell
 
-        const order = {
+        // Determine order type for SDK
+        const orderType = executionMode === "MARKET_FAK" ? "FAK" : "FOK";
+
+        const order: any = {
           tokenID: params.tokenId,
           // No price! True market order - SDK finds best available
           amount: amount,
           side: side,
+          orderType: orderType, // FOK or FAK
         };
         console.log(
-          `[PolymarketClient] Creating TRUE MARKET order (no price specified):`,
+          `[PolymarketClient] Creating MARKET order (${orderType}):`,
           {
             ...order,
             note: isBuy
               ? `Spending ~$${amount.toFixed(2)} USD`
               : `Selling ${amount} shares`,
+            orderTypeExplained:
+              orderType === "FOK"
+                ? "Fill or Kill - must fill 100% or cancel"
+                : "Fill and Kill - fill what's available, cancel rest",
           },
         );
         result = await client.createAndPostMarketOrder(order);

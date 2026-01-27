@@ -56,8 +56,11 @@ export interface SystemSettings {
   sellSizingMode?: "PROPORTIONAL" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
   mirrorWhaleUsdPercent?: number;
   ignoreExposureCaps?: boolean;
-  // Trade execution mode: LIMIT (fetch price first) or MARKET (true market order)
-  tradeExecutionMode?: "LIMIT" | "MARKET";
+  // Trade execution mode:
+  // - LIMIT (GTC): Good Till Cancelled - limit order at current price
+  // - MARKET_FOK: Fill or Kill - must fill 100% or cancel
+  // - MARKET_FAK: Fill and Kill (IOC) - fill what's available, cancel rest
+  tradeExecutionMode?: "LIMIT" | "MARKET" | "MARKET_FOK" | "MARKET_FAK";
 }
 
 export interface GlobalPnl {

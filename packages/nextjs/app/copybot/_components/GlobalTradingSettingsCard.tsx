@@ -6,7 +6,14 @@ import { API_URL } from "../_utils/apiUrl";
 
 type BuySizingMode = "TARGET_SPEND" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
 type SellSizingMode = "PROPORTIONAL" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
-type TradeExecutionMode = "LIMIT" | "MARKET";
+type TradeExecutionMode = "LIMIT" | "MARKET_FOK" | "MARKET_FAK";
+
+// Helper to normalize legacy "MARKET" to "MARKET_FOK"
+const normalizeExecutionMode = (mode: string | undefined): TradeExecutionMode => {
+  if (mode === "MARKET") return "MARKET_FOK"; // Legacy compatibility
+  if (mode === "MARKET_FOK" || mode === "MARKET_FAK") return mode;
+  return "LIMIT";
+};
 
 export function GlobalTradingSettingsCard() {
   const { status, updateSettings, fetchStatus, error, clearError } = useCopyBotStore();
@@ -20,7 +27,7 @@ export function GlobalTradingSettingsCard() {
   const [buyEnabled, setBuyEnabled] = useState<boolean>(s?.buyEnabled ?? true);
   const [dryRunMode, setDryRunMode] = useState<boolean>(s?.dryRunMode ?? true);
   const [tradeExecutionMode, setTradeExecutionMode] = useState<TradeExecutionMode>(
-    (s?.tradeExecutionMode as TradeExecutionMode) ?? "LIMIT",
+    normalizeExecutionMode(s?.tradeExecutionMode),
   );
   const [buySizingMode, setBuySizingMode] = useState<BuySizingMode>(
     (s?.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE",
@@ -64,7 +71,7 @@ export function GlobalTradingSettingsCard() {
     if (!s) return;
     setBuyEnabled(s.buyEnabled ?? true);
     setDryRunMode(s.dryRunMode ?? true);
-    setTradeExecutionMode((s.tradeExecutionMode as TradeExecutionMode) ?? "LIMIT");
+    setTradeExecutionMode(normalizeExecutionMode(s.tradeExecutionMode));
     setBuySizingMode((s.buySizingMode as BuySizingMode) ?? "MIRROR_WHALE_SIZE");
     setSellSizingMode((s.sellSizingMode as SellSizingMode) ?? "MIRROR_WHALE_SIZE");
     setBuyTargetSpendUsd(s.buyTargetSpendUsd ?? 2);
@@ -303,33 +310,67 @@ export function GlobalTradingSettingsCard() {
             </div>
 
             <div className="mt-4">
-              <div className="text-slate-200 text-sm font-medium mb-2">Trade Execution Mode</div>
+              <div className="text-slate-200 text-sm font-medium mb-2">Order Type</div>
               <div className="flex rounded-lg overflow-hidden border border-slate-600">
                 <button
                   onClick={() => setTradeExecutionMode("LIMIT")}
-                  className={`flex-1 px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`flex-1 px-2 py-2 text-xs font-semibold transition-colors ${
                     tradeExecutionMode === "LIMIT"
                       ? "bg-violet-600 text-white"
                       : "bg-slate-800 text-slate-400 hover:bg-slate-700"
                   }`}
                 >
-                  LIMIT
+                  GTC
                 </button>
                 <button
-                  onClick={() => setTradeExecutionMode("MARKET")}
-                  className={`flex-1 px-3 py-2 text-xs font-semibold transition-colors ${
-                    tradeExecutionMode === "MARKET"
+                  onClick={() => setTradeExecutionMode("MARKET_FOK")}
+                  className={`flex-1 px-2 py-2 text-xs font-semibold transition-colors ${
+                    tradeExecutionMode === "MARKET_FOK"
                       ? "bg-orange-500 text-white"
                       : "bg-slate-800 text-slate-400 hover:bg-slate-700"
                   }`}
                 >
-                  MARKET
+                  FOK
+                </button>
+                <button
+                  onClick={() => setTradeExecutionMode("MARKET_FAK")}
+                  className={`flex-1 px-2 py-2 text-xs font-semibold transition-colors ${
+                    tradeExecutionMode === "MARKET_FAK"
+                      ? "bg-amber-500 text-white"
+                      : "bg-slate-800 text-slate-400 hover:bg-slate-700"
+                  }`}
+                >
+                  FAK
                 </button>
               </div>
-              <div className="text-xs text-slate-500 mt-1.5">
-                {tradeExecutionMode === "LIMIT"
-                  ? "Fetches price first, places order at that price (more predictable)"
-                  : "True market order - SDK finds best price (may have slippage)"}
+              <div className="mt-2 p-2 bg-slate-800/50 rounded-lg border border-slate-700/50">
+                {tradeExecutionMode === "LIMIT" && (
+                  <div className="text-xs">
+                    <span className="text-violet-400 font-semibold">GTC (Good Till Cancelled)</span>
+                    <p className="text-slate-400 mt-1">
+                      Limit order at current price. Stays on orderbook until filled. Most predictable pricing but may
+                      not fill immediately if price moves.
+                    </p>
+                  </div>
+                )}
+                {tradeExecutionMode === "MARKET_FOK" && (
+                  <div className="text-xs">
+                    <span className="text-orange-400 font-semibold">FOK (Fill or Kill)</span>
+                    <p className="text-slate-400 mt-1">
+                      Market order that must fill 100% immediately or cancel entirely. Best for ensuring full position
+                      entry, but may fail if not enough liquidity at acceptable price.
+                    </p>
+                  </div>
+                )}
+                {tradeExecutionMode === "MARKET_FAK" && (
+                  <div className="text-xs">
+                    <span className="text-amber-400 font-semibold">FAK (Fill and Kill / IOC)</span>
+                    <p className="text-slate-400 mt-1">
+                      Market order that fills what&apos;s available immediately, cancels the rest. Good for getting
+                      partial fills when liquidity is limited. May result in smaller positions than requested.
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -56,9 +56,15 @@ export type SkipReason = z.infer<typeof SkipReason>;
 export const TradeStatus = z.enum(["filled", "partial", "failed", "pending"]);
 export type TradeStatus = z.infer<typeof TradeStatus>;
 
-// Trade execution mode: LIMIT (current behavior) vs MARKET (true market order)
-export const TradeExecutionMode = z.enum(["LIMIT", "MARKET"]);
+// Trade execution mode determines how orders are placed:
+// - LIMIT (GTC): Good Till Cancelled - limit order at current price, stays on book until filled
+// - MARKET_FOK: Fill or Kill - must fill 100% immediately or cancel entirely
+// - MARKET_FAK: Fill and Kill (IOC) - fill what's available immediately, cancel the rest
+export const TradeExecutionMode = z.enum(["LIMIT", "MARKET_FOK", "MARKET_FAK"]);
 export type TradeExecutionMode = z.infer<typeof TradeExecutionMode>;
+
+// Legacy alias for backwards compatibility (MARKET = MARKET_FOK)
+export const LEGACY_MARKET_MODE = "MARKET_FOK" as const;
 
 // ============================================================================
 // POLYMARKET API SCHEMAS
