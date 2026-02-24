@@ -44,8 +44,8 @@ export class ExecutorService {
   private staleBuyCullerInterval: NodeJS.Timeout | null = null;
   private recoveryInterval: NodeJS.Timeout | null = null;
 
-  // Stale order timeout - cancel LIVE orders older than this (2 minutes default)
-  private readonly STALE_ORDER_TIMEOUT_MS = 2 * 60 * 1000;
+  // Stale order timeout - cancel LIVE orders older than this (30 seconds)
+  private readonly STALE_ORDER_TIMEOUT_MS = 30 * 1000;
 
   /**
    * Start the executor service
@@ -1004,7 +1004,16 @@ export class ExecutorService {
     data: ExecuteTradeJob,
     startTime: number,
   ): Promise<void> {
-    // Get current market price before execution for comparison
+    // Spread-aware limit pricing: fetch the OPPOSITE side of the book
+    // BUY → get the ask (sell-side price), SELL → get the bid (buy-side price)
+    // This makes us a taker at the current best price with explicit price protection
+    const isBuy = data.side === "BUY";
+    const limitPrice = await this.client.getPrice(
+      data.outcomeId,
+      isBuy ? "sell" : "buy",
+    );
+
+    // Also fetch same-side price for logging/comparison
     const preExecutionPrice = await this.client.getPrice(
       data.outcomeId,
       data.side.toLowerCase() as "buy" | "sell",
@@ -1014,35 +1023,37 @@ export class ExecutorService {
       `[Executor] Executing trade: ${data.side} ${data.scaledSize} @ market ${data.marketId}`,
     );
     console.log(
-      `[Executor] Price comparison - Whale: $${data.sourcePrice} | Current market: $${preExecutionPrice || "N/A"}`,
+      `[Executor] Spread-aware pricing - ${isBuy ? "Ask" : "Bid"}: $${limitPrice || "N/A"} | Same-side: $${preExecutionPrice || "N/A"} | Whale: $${data.sourcePrice}`,
     );
 
-    // Place MARKET ORDER (FOK - Fill or Kill) - no price parameter
+    // Place FAK (Fill and Kill) order with limit price at the bid/ask
+    // FAK = fill what's available at our limit price or better, cancel remainder
     const result = await this.client.placeOrder({
       tokenId: data.outcomeId,
       side: data.side,
       size: data.scaledSize,
-      // No price = market order (FOK)
+      price: limitPrice || undefined,
     });
 
     const executionLatency = Date.now() - startTime;
 
-    // Handle non-fills (FOK either fills 100% or fails completely)
+    // Handle non-fills (FAK order may partially fill or not fill at all)
     const filledSizeNum = parseFloat(result.filledSize || data.scaledSize);
 
     if (result.status === "failed" || filledSizeNum === 0) {
-      console.log(`[Executor] Market order did not fill (FOK failed)`);
+      console.log(`[Executor] FAK limit order did not fill`);
       await this.skipTrade(data, "PRICE_MOVED_UNFAVORABLY", {
         reason:
-          "Market order (FOK) did not fill - insufficient liquidity or price moved",
+          "FAK limit order did not fill - insufficient liquidity or price moved",
         requestedSize: data.scaledSize,
+        limitPrice: limitPrice,
         whalePrice: data.sourcePrice,
         marketPriceAtExecution: preExecutionPrice,
       });
       return;
     }
 
-    // FOK orders are always 100% filled if they succeed (no partial fills)
+    // FAK orders may partially fill - filledSize reflects what actually executed
 
     const settings = await this.system.getSettings();
 

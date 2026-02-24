@@ -57,9 +57,9 @@ export interface SystemSettings {
   mirrorWhaleUsdPercent?: number;
   ignoreExposureCaps?: boolean;
   // Trade execution mode:
-  // - LIMIT (GTC): Good Till Cancelled - limit order at current price
-  // - MARKET_FOK: Fill or Kill - must fill 100% or cancel
-  // - MARKET_FAK: Fill and Kill (IOC) - fill what's available, cancel rest
+  // - LIMIT: FAK order at current bid/ask (spread-aware pricing, no retry)
+  // - MARKET_FOK: Market order, must fill 100% or cancel entirely
+  // - MARKET_FAK: Market order, fills what's available, cancels rest
   tradeExecutionMode?: "LIMIT" | "MARKET" | "MARKET_FOK" | "MARKET_FAK";
 }
 
@@ -72,6 +72,7 @@ export interface GlobalPnl {
   totalTradesCount: number;
   addressesCount: number;
   activeAddressesCount: number;
+  peakInvested?: string;
   // TRUE P/L = Current Portfolio - Initial Balance (actual money gained/lost)
   truePnl?: string | null;
   initialWalletBalance?: number | null;
@@ -270,7 +271,7 @@ export interface ObservedTrade {
   estimatedPnl: string | null;
   pnlPercent: string | null;
   // Execution status
-  executionStatus: "executed" | "skipped" | "pending" | "no_action";
+  executionStatus: "executed" | "skipped" | "pending" | "failed" | "cancelled" | "no_action";
   skipReason: string | null;
   detectionDelayMs: number | null;
   executionDelayMs: number | null;
@@ -281,6 +282,7 @@ export interface ObservedTrade {
   ourExecutedPrice: number | null;
   whalePriceDiffPct: number | null;
   ourExecutedSize: number | null;
+  ourRequestedSize: number | null;
   totalCost: number | null;
   realizedPnl: number | null;
   executionLatencyMs: number | null;

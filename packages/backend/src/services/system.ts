@@ -26,6 +26,14 @@ const ERC20_ABI = [
   "function balanceOf(address account) view returns (uint256)",
 ];
 
+// Fallback RPC endpoints for Polygon (tried in order)
+const POLYGON_RPC_ENDPOINTS = [
+  "https://polygon-mainnet.g.alchemy.com/v2/f4wervNh19xDfQtPGuiba", // Alchemy (most reliable)
+  "https://polygon-bor-rpc.publicnode.com", // PublicNode
+  "https://polygon.llamarpc.com", // LlamaRPC
+  "https://polygon-rpc.com", // Default public RPC (often flaky)
+];
+
 /**
  * System Service
  *
@@ -38,6 +46,7 @@ export class SystemService {
 
   /**
    * Get actual USDC balance from the blockchain
+   * Tries multiple RPC endpoints with fallback
    */
   async getOnChainUsdcBalance(): Promise<number> {
     // Return cached value if still fresh
@@ -53,27 +62,45 @@ export class SystemService {
       config.wallet.proxyAddress || config.wallet.address
     )?.toLowerCase();
 
-    if (!balanceAddress || !config.polygon?.rpcUrl) {
+    if (!balanceAddress) {
       console.warn(
-        "[System] No wallet address or RPC URL configured, using fallback balance",
+        "[System] No wallet address configured, using fallback balance",
       );
       return config.positionSizing.accountBalance;
     }
 
-    try {
-      const provider = new JsonRpcProvider(config.polygon.rpcUrl);
-      const usdc = new Contract(USDC_E_ADDRESS, ERC20_ABI, provider);
-      const balance = await usdc.balanceOf(balanceAddress);
+    // Build list of RPCs to try: configured first, then fallbacks
+    const rpcsToTry = config.polygon?.rpcUrl 
+      ? [config.polygon.rpcUrl, ...POLYGON_RPC_ENDPOINTS.filter(r => r !== config.polygon?.rpcUrl)]
+      : POLYGON_RPC_ENDPOINTS;
 
-      this.cachedUsdcBalance = parseFloat(balance.toString()) / 1e6;
-      this.lastBalanceFetch = now;
+    // Try each RPC endpoint until one succeeds
+    for (const rpcUrl of rpcsToTry) {
+      try {
+        const provider = new JsonRpcProvider(rpcUrl);
+        const usdc = new Contract(USDC_E_ADDRESS, ERC20_ABI, provider);
+        const balance = await usdc.balanceOf(balanceAddress);
 
-      return this.cachedUsdcBalance;
-    } catch (error) {
-      console.error("[System] Error fetching on-chain USDC balance:", error);
-      // Return cached value if available, otherwise fallback to config
-      return this.cachedUsdcBalance ?? config.positionSizing.accountBalance;
+        this.cachedUsdcBalance = parseFloat(balance.toString()) / 1e6;
+        this.lastBalanceFetch = now;
+
+        // Log which RPC succeeded (only if not the primary)
+        if (rpcUrl !== config.polygon?.rpcUrl) {
+          console.log(`[System] USDC balance fetched via fallback RPC: ${rpcUrl.substring(0, 40)}...`);
+        }
+
+        return this.cachedUsdcBalance;
+      } catch (error) {
+        // Log failure and try next RPC
+        const shortUrl = rpcUrl.substring(0, 40);
+        console.warn(`[System] RPC failed (${shortUrl}...), trying next...`);
+      }
     }
+
+    // All RPCs failed
+    console.error("[System] All RPC endpoints failed for USDC balance fetch");
+    // Return cached value if available, otherwise fallback to config
+    return this.cachedUsdcBalance ?? config.positionSizing.accountBalance;
   }
 
   /**
@@ -617,6 +644,7 @@ export class SystemService {
     totalTradesCount: number;
     addressesCount: number;
     activeAddressesCount: number;
+    peakInvested: string;
   }> {
     // Get realized P/L from all positions
     const positionPnl = await db
@@ -648,6 +676,14 @@ export class SystemService {
         ),
       );
 
+    // Peak invested: highest max_invested_amount across all execution-enabled addresses
+    const peakInvestedResult = await db
+      .select({
+        peak: sql<string>`coalesce(max(${watchedAddresses.maxInvestedAmount}), 0)`,
+      })
+      .from(watchedAddresses)
+      .where(eq(watchedAddresses.executionEnabled, true));
+
     const realized = new Decimal(positionPnl[0]?.realizedPnl || "0");
     const unrealized = new Decimal(positionPnl[0]?.unrealizedPnl || "0");
     const total = realized.plus(unrealized);
@@ -661,6 +697,7 @@ export class SystemService {
       totalTradesCount: Number(tradesCount[0]?.count || 0),
       addressesCount: Number(addressesCount[0]?.count || 0),
       activeAddressesCount: Number(activeAddressesCount[0]?.count || 0),
+      peakInvested: peakInvestedResult[0]?.peak || "0",
     };
   }
 

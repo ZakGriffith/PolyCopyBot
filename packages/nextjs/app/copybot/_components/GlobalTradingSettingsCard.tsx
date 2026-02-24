@@ -320,7 +320,7 @@ export function GlobalTradingSettingsCard() {
                       : "bg-slate-800 text-slate-400 hover:bg-slate-700"
                   }`}
                 >
-                  GTC
+                  FAK Limit
                 </button>
                 <button
                   onClick={() => setTradeExecutionMode("MARKET_FOK")}
@@ -330,7 +330,7 @@ export function GlobalTradingSettingsCard() {
                       : "bg-slate-800 text-slate-400 hover:bg-slate-700"
                   }`}
                 >
-                  FOK
+                  Market FOK
                 </button>
                 <button
                   onClick={() => setTradeExecutionMode("MARKET_FAK")}
@@ -340,34 +340,35 @@ export function GlobalTradingSettingsCard() {
                       : "bg-slate-800 text-slate-400 hover:bg-slate-700"
                   }`}
                 >
-                  FAK
+                  Market FAK
                 </button>
               </div>
               <div className="mt-2 p-2 bg-slate-800/50 rounded-lg border border-slate-700/50">
                 {tradeExecutionMode === "LIMIT" && (
                   <div className="text-xs">
-                    <span className="text-violet-400 font-semibold">GTC (Good Till Cancelled)</span>
+                    <span className="text-violet-400 font-semibold">FAK at Bid/Ask (Recommended)</span>
                     <p className="text-slate-400 mt-1">
-                      Limit order at current price. Stays on orderbook until filled. Most predictable pricing but may
-                      not fill immediately if price moves.
+                      Places a Fill-and-Kill order at the current bid (sells) or ask (buys). Fills immediately at that
+                      price or better, cancels any unfilled remainder. No retry. Best for copy trading — fast execution
+                      with price control.
                     </p>
                   </div>
                 )}
                 {tradeExecutionMode === "MARKET_FOK" && (
                   <div className="text-xs">
-                    <span className="text-orange-400 font-semibold">FOK (Fill or Kill)</span>
+                    <span className="text-orange-400 font-semibold">Market FOK (Fill or Kill)</span>
                     <p className="text-slate-400 mt-1">
-                      Market order that must fill 100% immediately or cancel entirely. Best for ensuring full position
-                      entry, but may fail if not enough liquidity at acceptable price.
+                      Sweeps the orderbook with no price limit. Must fill 100% or the entire order is cancelled. Risk of
+                      slippage on large orders. Good when you need the full position or nothing.
                     </p>
                   </div>
                 )}
                 {tradeExecutionMode === "MARKET_FAK" && (
                   <div className="text-xs">
-                    <span className="text-amber-400 font-semibold">FAK (Fill and Kill / IOC)</span>
+                    <span className="text-amber-400 font-semibold">Market FAK (Fill and Kill)</span>
                     <p className="text-slate-400 mt-1">
-                      Market order that fills what&apos;s available immediately, cancels the rest. Good for getting
-                      partial fills when liquidity is limited. May result in smaller positions than requested.
+                      Sweeps the orderbook with no price limit. Fills what&apos;s available, cancels the rest. Risk of
+                      slippage on large orders. May result in smaller positions than requested.
                     </p>
                   </div>
                 )}

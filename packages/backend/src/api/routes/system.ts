@@ -2038,26 +2038,48 @@ app.post("/update-allowance", async (c) => {
       passphrase: config.polymarket.apiPassphrase!,
     });
 
+    // Update COLLATERAL (USDC) allowance
     console.log("[System] Checking current USDC balance/allowance...");
-    const balanceInfo = await client.getBalanceAllowance({
+    const collateralBefore = await client.getBalanceAllowance({
       asset_type: "COLLATERAL" as any,
     });
-    console.log("[System] Current balance/allowance:", balanceInfo);
+    console.log("[System] Current COLLATERAL balance/allowance:", collateralBefore);
 
     console.log("[System] Updating USDC balance allowance...");
     await client.updateBalanceAllowance({ asset_type: "COLLATERAL" as any });
-    console.log("[System] Balance allowance updated!");
+    console.log("[System] COLLATERAL allowance updated!");
 
-    const newBalanceInfo = await client.getBalanceAllowance({
+    const collateralAfter = await client.getBalanceAllowance({
       asset_type: "COLLATERAL" as any,
+    });
+
+    // Update CONDITIONAL (outcome token) allowance - needed for SELL orders
+    console.log("[System] Checking current CONDITIONAL balance/allowance...");
+    const conditionalBefore = await client.getBalanceAllowance({
+      asset_type: "CONDITIONAL" as any,
+    });
+    console.log("[System] Current CONDITIONAL balance/allowance:", conditionalBefore);
+
+    console.log("[System] Updating CONDITIONAL balance allowance...");
+    await client.updateBalanceAllowance({ asset_type: "CONDITIONAL" as any });
+    console.log("[System] CONDITIONAL allowance updated!");
+
+    const conditionalAfter = await client.getBalanceAllowance({
+      asset_type: "CONDITIONAL" as any,
     });
 
     return c.json({
       success: true,
-      message: "Balance allowance updated",
+      message: "Balance allowances updated (COLLATERAL + CONDITIONAL)",
       data: {
-        before: balanceInfo,
-        after: newBalanceInfo,
+        collateral: {
+          before: collateralBefore,
+          after: collateralAfter,
+        },
+        conditional: {
+          before: conditionalBefore,
+          after: conditionalAfter,
+        },
       },
     });
   } catch (error) {
@@ -2234,6 +2256,112 @@ app.post("/approve-usdc", async (c) => {
     });
   } catch (error) {
     console.error("[System] Error approving USDC:", error);
+    return c.json(
+      {
+        success: false,
+        error: error instanceof Error ? error.message : "Unknown error",
+      },
+      500,
+    );
+  }
+});
+
+/**
+ * POST /system/approve-ctf
+ * On-chain approval of Conditional Token Framework (CTF) for Polymarket's exchange contracts
+ * This is required for SELLING outcome tokens (ERC-1155)
+ */
+app.post("/approve-ctf", async (c) => {
+  try {
+    const { Wallet } = await import("@ethersproject/wallet");
+    const { JsonRpcProvider } = await import("@ethersproject/providers");
+    const { Contract } = await import("@ethersproject/contracts");
+
+    if (!config.wallet.privateKey) {
+      return c.json(
+        { success: false, error: "Private key not configured" },
+        400,
+      );
+    }
+
+    const provider = new JsonRpcProvider(
+      "https://polygon-mainnet.g.alchemy.com/v2/f4wervNh19xDfQtPGuiba",
+    );
+    const wallet = new Wallet(config.wallet.privateKey, provider);
+
+    console.log(`[System] Approving CTF for wallet: ${wallet.address}`);
+
+    // CTF contract (Conditional Token Framework) - ERC-1155
+    const CTF_CONTRACT = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045";
+    
+    // Polymarket exchange contracts that need approval to transfer CTF tokens
+    const CTF_EXCHANGE = "0x4bFb41d5B3570DeFd03C39a9A4D8dE6Bd8B8982E";
+    const NEG_RISK_CTF_EXCHANGE = "0xC5d563A36AE78145C45a50134d48A1215220f80a";
+    const NEG_RISK_ADAPTER = "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296";
+
+    // ERC-1155 ABI for setApprovalForAll
+    const ERC1155_ABI = [
+      "function setApprovalForAll(address operator, bool approved)",
+      "function isApprovedForAll(address account, address operator) view returns (bool)",
+    ];
+
+    const ctf = new Contract(CTF_CONTRACT, ERC1155_ABI, wallet);
+
+    const results: any[] = [];
+    const operatorsToApprove = [
+      { name: "CTF Exchange", address: CTF_EXCHANGE },
+      { name: "Neg Risk CTF Exchange", address: NEG_RISK_CTF_EXCHANGE },
+      { name: "Neg Risk Adapter", address: NEG_RISK_ADAPTER },
+    ];
+
+    for (const operator of operatorsToApprove) {
+      console.log(`[System] Checking CTF approval for ${operator.name}...`);
+      const isApproved = await ctf.isApprovedForAll(wallet.address, operator.address);
+
+      if (isApproved) {
+        console.log(`[System] ${operator.name} already approved for CTF`);
+        results.push({
+          operator: operator.name,
+          address: operator.address,
+          status: "already_approved",
+        });
+      } else {
+        console.log(`[System] Approving CTF for ${operator.name}...`);
+        const feeData = await provider.getFeeData();
+        const baseFee = feeData.lastBaseFeePerGas || feeData.gasPrice || BigInt("50000000000");
+        const tip = BigInt("35000000000");
+        const maxFee = BigInt(baseFee.toString()) * BigInt(2) + tip;
+
+        const tx = await ctf.setApprovalForAll(operator.address, true, {
+          maxPriorityFeePerGas: tip.toString(),
+          maxFeePerGas: maxFee.toString(),
+          gasLimit: 100000,
+        });
+        console.log(`[System] CTF approval tx sent: ${tx.hash}`);
+        const receipt = await tx.wait();
+        console.log(`[System] CTF approval confirmed in block ${receipt.blockNumber}`);
+
+        results.push({
+          operator: operator.name,
+          address: operator.address,
+          status: "approved",
+          txHash: tx.hash,
+          blockNumber: receipt.blockNumber,
+        });
+      }
+    }
+
+    return c.json({
+      success: true,
+      message: "CTF approvals complete! You can now SELL outcome tokens.",
+      data: {
+        walletAddress: wallet.address,
+        ctfContract: CTF_CONTRACT,
+        approvals: results,
+      },
+    });
+  } catch (error) {
+    console.error("[System] Error approving CTF:", error);
     return c.json(
       {
         success: false,

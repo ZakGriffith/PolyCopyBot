@@ -494,7 +494,12 @@ function AddAddressForm({
     if (value && !value.startsWith("0x")) {
       setValidationError("Address must start with 0x");
     } else if (value && value.length > 2 && !isValidAddress(value)) {
-      setValidationError("Invalid address format (must be 42 characters)");
+      const len = value.length;
+      setValidationError(
+        len === 42
+          ? "Invalid address format (0x + 40 hex digits)"
+          : `Address must be 42 characters (0x + 40 hex digits). Yours has ${len}.`,
+      );
     } else {
       setValidationError("");
     }

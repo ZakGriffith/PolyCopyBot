@@ -291,6 +291,12 @@ export function StatsCards() {
                         {totalPnlValue >= 0 ? "+" : ""}${totalPnlValue.toFixed(2)}
                       </span>
                     </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-500">Peak Invested:</span>
+                      <span className="text-violet-400 font-mono">
+                        ${parseFloat(globalPnl?.peakInvested || "0").toFixed(2)}
+                      </span>
+                    </div>
                   </div>
                 </>
               );
@@ -326,6 +332,12 @@ export function StatsCards() {
                 <span className="text-slate-500">Invested:</span>
                 <span className="text-cyan-400 font-mono">
                   ${parseFloat(globalPnl?.openPositionsCost || "0").toFixed(2)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Peak Invested:</span>
+                <span className="text-violet-400 font-mono">
+                  ${parseFloat(globalPnl?.peakInvested || "0").toFixed(2)}
                 </span>
               </div>
             </div>

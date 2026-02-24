@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ObservedTrade, useCopyBotStore } from "../_store";
 import { API_URL } from "../_utils/apiUrl";
 
-type StatusFilter = "all" | "pending" | "executed" | "skipped";
+type StatusFilter = "all" | "pending" | "executed" | "skipped" | "failed" | "cancelled";
 type SideFilter = "ALL" | "BUY" | "SELL" | "REDEEM";
 
 // Helper to extract parent event slug from outcome-specific slugs
@@ -79,6 +79,8 @@ export function RecentTradesTable() {
       if (statusFilter === "pending" && trade.executionStatus !== "pending") return false;
       if (statusFilter === "executed" && trade.executionStatus !== "executed") return false;
       if (statusFilter === "skipped" && trade.executionStatus !== "skipped") return false;
+      if (statusFilter === "failed" && trade.executionStatus !== "failed") return false;
+      if (statusFilter === "cancelled" && trade.executionStatus !== "cancelled") return false;
     }
     // Side filter
     if (sideFilter !== "ALL" && trade.side !== sideFilter) return false;
@@ -89,13 +91,15 @@ export function RecentTradesTable() {
   const pendingCount = observedTrades.filter(t => t.executionStatus === "pending").length;
   const executedCount = observedTrades.filter(t => t.executionStatus === "executed").length;
   const skippedCount = observedTrades.filter(t => t.executionStatus === "skipped").length;
+  const failedCount = observedTrades.filter(t => t.executionStatus === "failed").length;
+  const cancelledCount = observedTrades.filter(t => t.executionStatus === "cancelled").length;
 
   return (
     <div className="bg-slate-900/50 backdrop-blur border border-slate-700/50 rounded-xl h-[calc(100vh-280px)] min-h-[400px] max-h-[800px] flex flex-col">
       <div className="p-4 border-b border-slate-700/50 shrink-0">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-3 shrink-0">
-            <h2 className="text-lg font-semibold text-white">Trade Activity</h2>
+            <h2 className="text-lg font-semibold text-white">Trade Feed</h2>
             <button
               onClick={handleRefresh}
               disabled={isRefreshing}
@@ -178,6 +182,30 @@ export function RecentTradesTable() {
               >
                 Skipped {skippedCount > 0 && `(${skippedCount})`}
               </button>
+              <button
+                onClick={() => setStatusFilter("failed")}
+                className={`px-2 py-1 text-xs rounded-md transition-colors ${
+                  statusFilter === "failed"
+                    ? "bg-red-600 text-white"
+                    : failedCount > 0
+                      ? "text-red-400 hover:text-red-300"
+                      : "text-slate-400 hover:text-white"
+                }`}
+              >
+                Failed {failedCount > 0 && `(${failedCount})`}
+              </button>
+              <button
+                onClick={() => setStatusFilter("cancelled")}
+                className={`px-2 py-1 text-xs rounded-md transition-colors ${
+                  statusFilter === "cancelled"
+                    ? "bg-slate-600 text-white"
+                    : cancelledCount > 0
+                      ? "text-slate-300 hover:text-slate-200"
+                      : "text-slate-400 hover:text-white"
+                }`}
+              >
+                Cancelled {cancelledCount > 0 && `(${cancelledCount})`}
+              </button>
             </div>
           </div>
         </div>
@@ -254,7 +282,11 @@ function UnifiedTradesTable({
             ? "No pending trades"
             : statusFilter === "executed"
               ? "No executed trades yet"
-              : "No skipped trades"}
+              : statusFilter === "failed"
+                ? "No failed trades"
+                : statusFilter === "cancelled"
+                  ? "No cancelled trades"
+                  : "No skipped trades"}
       </div>
     );
   }
@@ -281,6 +313,10 @@ function UnifiedTradesTable({
         return "bg-amber-500/20 text-amber-400";
       case "pending":
         return "bg-orange-500/20 text-orange-400";
+      case "failed":
+        return "bg-red-500/20 text-red-400";
+      case "cancelled":
+        return "bg-slate-500/20 text-slate-300";
       default:
         return "bg-slate-500/20 text-slate-400";
     }
@@ -468,9 +504,27 @@ function UnifiedTradesTable({
                 {/* Our Size */}
                 <td className="px-2 py-2 text-right font-mono text-xs">
                   {trade.executionStatus === "executed" && trade.ourExecutedSize !== null ? (
-                    <span className="text-emerald-400">{trade.ourExecutedSize.toFixed(2)}</span>
+                    trade.ourRequestedSize !== null &&
+                    trade.ourRequestedSize > 0 &&
+                    Math.abs(trade.ourExecutedSize - trade.ourRequestedSize) > 0.01 ? (
+                      <span
+                        className="text-amber-400"
+                        title={`Partial fill: ${trade.ourExecutedSize.toFixed(2)} of ${trade.ourRequestedSize.toFixed(2)} requested`}
+                      >
+                        {trade.ourExecutedSize.toFixed(2)}/{trade.ourRequestedSize.toFixed(2)}{" "}
+                        <span className="text-amber-500">
+                          ({Math.round((trade.ourExecutedSize / trade.ourRequestedSize) * 100)}%)
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-emerald-400">{trade.ourExecutedSize.toFixed(2)}</span>
+                    )
                   ) : trade.executionStatus === "pending" && trade.scaledSize !== null ? (
                     <span className="text-orange-400">{trade.scaledSize.toFixed(2)}</span>
+                  ) : trade.executionStatus === "failed" && trade.scaledSize !== null ? (
+                    <span className="text-red-400">{trade.scaledSize.toFixed(2)}</span>
+                  ) : trade.executionStatus === "cancelled" && trade.scaledSize !== null ? (
+                    <span className="text-slate-300">{trade.scaledSize.toFixed(2)}</span>
                   ) : (
                     <span className="text-slate-500">—</span>
                   )}
@@ -479,6 +533,11 @@ function UnifiedTradesTable({
                 <td className="px-2 py-2 text-right font-mono text-xs">
                   {trade.executionStatus === "executed" && trade.ourExecutedPrice !== null ? (
                     <span className="text-emerald-400">${trade.ourExecutedPrice.toFixed(2)}</span>
+                  ) : (trade.executionStatus === "failed" || trade.executionStatus === "cancelled") &&
+                    trade.priceAtDetection !== null ? (
+                    <span className={trade.executionStatus === "failed" ? "text-red-400" : "text-slate-300"}>
+                      ${trade.priceAtDetection.toFixed(2)}
+                    </span>
                   ) : (
                     <span className="text-slate-500">—</span>
                   )}

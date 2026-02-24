@@ -23,8 +23,8 @@ module.exports = {
     {
       name: "polybot-frontend",
       cwd: "./packages/nextjs",
-      script: "node_modules/.bin/next",
-      args: "start -p 3000",
+      script: "cmd",
+      args: "/c npm run start:prod",
       env: {
         NODE_ENV: "production",
       },

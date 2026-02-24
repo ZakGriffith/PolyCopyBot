@@ -183,8 +183,13 @@ app.get(
         }
 
         // Determine execution status
-        let executionStatus: "executed" | "skipped" | "pending" | "no_action" =
-          "no_action";
+        let executionStatus:
+          | "executed"
+          | "skipped"
+          | "pending"
+          | "failed"
+          | "cancelled"
+          | "no_action" = "no_action";
         let skipReason: string | null = null;
         let detectionDelayMs: number | null = null;
         let executionDelayMs: number | null = null;
@@ -216,8 +221,17 @@ app.get(
             const skipTime = new Date(t.skipped.createdAt).getTime();
             executionDelayMs = skipTime - observedTime;
           }
-        } else if (t.intent?.id && t.intent.status === "pending") {
+        } else if (
+          t.intent?.id &&
+          (t.intent.status === "pending" ||
+            t.intent.status === "queued" ||
+            t.intent.status === "executing")
+        ) {
           executionStatus = "pending";
+        } else if (t.intent?.id && t.intent.status === "failed") {
+          executionStatus = "failed";
+        } else if (t.intent?.id && t.intent.status === "cancelled") {
+          executionStatus = "cancelled";
         }
 
         // Price at detection (from execution intent)
@@ -258,6 +272,9 @@ app.get(
           : t.executed?.requestedSize
             ? parseFloat(t.executed.requestedSize)
             : null;
+        const ourRequestedSize = t.executed?.requestedSize
+          ? parseFloat(t.executed.requestedSize)
+          : null;
         const totalCost = t.executed?.totalCost
           ? parseFloat(t.executed.totalCost)
           : null;
@@ -303,6 +320,7 @@ app.get(
           ourExecutedPrice,
           whalePriceDiffPct,
           ourExecutedSize,
+          ourRequestedSize,
           totalCost,
           realizedPnl,
           executionLatencyMs,

@@ -1100,17 +1100,21 @@ export class PolymarketClient {
         };
       } else {
         // =========================================================================
-        // LIMIT ORDER SIMULATION (GTC - Good Till Cancelled)
+        // LIMIT ORDER SIMULATION (FAK with spread-aware pricing)
         // =========================================================================
-        // We place at current market price, no slippage simulation
+        // If a price was provided (from executor's spread placement), use it
+        // as the fill price. Otherwise fall back to current market price.
+        const fillPrice = params.price ? parseFloat(params.price) : marketPriceNum;
 
-        console.log("[PolymarketClient] DRY RUN - LIMIT ORDER (GTC):", {
+        console.log("[PolymarketClient] DRY RUN - FAK LIMIT ORDER:", {
           mode: "LIMIT",
-          orderType: "GTC (Good Till Cancelled)",
+          orderType: "FAK (Fill and Kill at limit price)",
           side: params.side,
           size: params.size,
+          limitPrice: params.price ? `$${parseFloat(params.price).toFixed(4)}` : "N/A (using market)",
           whalePrice: `$${whalePriceNum.toFixed(4)}`,
           currentMarketPrice: `$${marketPriceNum.toFixed(4)}`,
+          fillPrice: `$${fillPrice.toFixed(4)}`,
           priceDifference: `${priceDiff >= 0 ? "+" : ""}$${priceDiff.toFixed(4)} (${priceDiffPct >= 0 ? "+" : ""}${priceDiffPct.toFixed(2)}%)`,
           priceDirection,
           isUnfavorable,
@@ -1119,10 +1123,10 @@ export class PolymarketClient {
         });
 
         return {
-          orderId: `dry-run-limit-${Date.now()}`,
+          orderId: `dry-run-fak-limit-${Date.now()}`,
           status: "simulated",
-          filledSize: params.size, // Assume full fill for limit at market price
-          avgPrice: currentPrice, // Execute at current market price (no slippage)
+          filledSize: params.size, // Assume full fill for FAK at bid/ask
+          avgPrice: fillPrice.toFixed(8),
         };
       }
     }
@@ -1200,16 +1204,26 @@ export class PolymarketClient {
         result = await client.createAndPostMarketOrder(order);
       } else if (params.price) {
         // =========================================================================
-        // LIMIT ORDER (GTC - Good Till Cancelled)
+        // LIMIT ORDER with FAK (Fill and Kill) - price-protected immediate fill
         // =========================================================================
-        const order = {
+        // FAK at a limit price = fill what's available at this price or better,
+        // cancel any unfilled remainder. No stale orders sitting on the book.
+        const order: any = {
           tokenID: params.tokenId,
           price: parseFloat(params.price),
-          size: size,
+          amount: size,
           side: side,
+          orderType: "FAK",
         };
-        console.log(`[PolymarketClient] Creating limit order:`, order);
-        result = await client.createAndPostOrder(order);
+        console.log(
+          `[PolymarketClient] Creating FAK limit order at $${params.price}:`,
+          {
+            ...order,
+            orderTypeExplained:
+              "FAK - fill at limit price or better, cancel remainder",
+          },
+        );
+        result = await client.createAndPostMarketOrder(order);
       } else {
         // =========================================================================
         // LIMIT MODE but no price specified - fetch current price first
@@ -1222,16 +1236,25 @@ export class PolymarketClient {
         if (!currentPrice) {
           throw new Error("Could not fetch current price for order");
         }
+        // Use FAK for LIMIT fallback to allow partial fills (more graceful than FOK)
+        // This ensures liquidations can partially fill instead of failing entirely
+        // Since we're in LIMIT mode here, default to FAK for better partial fill behavior
+        const fallbackOrderType = "FAK";
+        
         // createAndPostMarketOrder uses 'amount' not 'size'
-        const order = {
+        const order: any = {
           tokenID: params.tokenId,
           price: parseFloat(currentPrice),
           amount: size,
           side: side,
+          orderType: fallbackOrderType,
         };
         console.log(
           `[PolymarketClient] Creating limit-style market order at price ${currentPrice}:`,
-          order,
+          {
+            ...order,
+            orderTypeExplained: "Fill and Kill (FAK) - fill what's available, cancel rest",
+          },
         );
         result = await client.createAndPostMarketOrder(order);
       }
