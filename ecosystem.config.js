@@ -17,14 +17,16 @@ module.exports = {
       out_file: "./logs/backend-out.log",
       merge_logs: true,
       log_date_format: "YYYY-MM-DD HH:mm:ss Z",
+      // Give the WebSocket provider time to close on shutdown
+      kill_timeout: 10000,
       // Memory management
       max_memory_restart: "500M",
     },
     {
       name: "polybot-frontend",
       cwd: "./packages/nextjs",
-      script: "cmd",
-      args: "/c npm run start:prod",
+      script: "./node_modules/next/dist/bin/next",
+      args: "start -p 3000",
       env: {
         NODE_ENV: "production",
       },

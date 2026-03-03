@@ -261,14 +261,13 @@ export function StatsCards() {
           // DRY RUN MODE - Derive everything from P/L (source of truth)
           <>
             {(() => {
-              // Total P/L is the source of truth - it's calculated from actual trades
-              const totalPnlValue = totalPnl; // realized + unrealized from P/L card
-              const totalValue = dryRunStartingBalance + totalPnlValue;
+              // Use position-based P/L as the source of truth (not the simulated wallet ledger,
+              // which drifts due to Math.max(0) clamping in adjustSimulatedWalletBalance).
+              const totalPnlValue = parseFloat(globalPnl?.totalPnl || "0");
               const invested = parseFloat(globalPnl?.openPositionsCost || "0");
-              // Cash = Total Value - Position Market Value
-              // Position Market Value = Cost + Unrealized P/L
               const unrealizedPnlValue = parseFloat(globalPnl?.unrealizedPnl || "0");
               const positionMarketValue = invested + unrealizedPnlValue;
+              const totalValue = dryRunStartingBalance + totalPnlValue;
               const cash = totalValue - positionMarketValue;
 
               return (

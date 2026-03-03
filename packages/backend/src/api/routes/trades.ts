@@ -147,12 +147,13 @@ app.get(
       const outcomeIds = [...new Set(trades.map((t) => t.trade.outcomeId))];
       const priceMap = new Map<string, number>();
 
-      // Batch fetch prices (with error handling for each)
+      // Fetch prices in parallel with a hard timeout so the API stays fast
       const { getPolymarketClient } =
         await import("../../services/polymarket-client.js");
       const polymarket = getPolymarketClient();
 
-      for (const outcomeId of outcomeIds) {
+      const PRICE_TIMEOUT_MS = 3000;
+      const pricePromises = outcomeIds.map(async (outcomeId) => {
         try {
           const price = await polymarket.getPrice(outcomeId);
           if (price !== null) {
@@ -161,7 +162,13 @@ app.get(
         } catch {
           // Skip if price fetch fails
         }
-      }
+      });
+
+      // Race all price fetches against a timeout — return what we have
+      await Promise.race([
+        Promise.allSettled(pricePromises),
+        new Promise((resolve) => setTimeout(resolve, PRICE_TIMEOUT_MS)),
+      ]);
 
       // Enrich trades with current price, P/L, and execution status
       const enrichedTrades = trades.map((t) => {
@@ -1270,16 +1277,22 @@ app.get("/trader-performance", async (c) => {
     const outcomeIds = [...new Set(trades.map((t) => t.trade.outcomeId))];
     const priceMap = new Map<string, number>();
 
-    for (const outcomeId of outcomeIds.slice(0, 50)) {
-      // Limit price fetches
-      try {
-        const price = await polymarket.getPrice(outcomeId);
-        if (price !== null) {
-          priceMap.set(outcomeId, parseFloat(price));
+    {
+      const PRICE_TIMEOUT_MS = 3000;
+      const pricePromises = outcomeIds.slice(0, 50).map(async (outcomeId) => {
+        try {
+          const price = await polymarket.getPrice(outcomeId);
+          if (price !== null) {
+            priceMap.set(outcomeId, parseFloat(price));
+          }
+        } catch {
+          // Skip failed price fetches
         }
-      } catch {
-        // Skip failed price fetches
-      }
+      });
+      await Promise.race([
+        Promise.allSettled(pricePromises),
+        new Promise((resolve) => setTimeout(resolve, PRICE_TIMEOUT_MS)),
+      ]);
     }
 
     // Calculate performance per trader
@@ -1468,15 +1481,22 @@ app.get(
         await import("../../services/polymarket-client.js");
       const polymarket = getPolymarketClient();
 
-      for (const assetId of uniqueAssets) {
-        try {
-          const price = await polymarket.getPrice(assetId);
-          if (price !== null) {
-            priceMap.set(assetId, Number(price));
+      {
+        const PRICE_TIMEOUT_MS = 3000;
+        const pricePromises = uniqueAssets.map(async (assetId) => {
+          try {
+            const price = await polymarket.getPrice(assetId);
+            if (price !== null) {
+              priceMap.set(assetId, Number(price));
+            }
+          } catch {
+            // Ignore price fetch failures for this asset
           }
-        } catch {
-          // Ignore price fetch failures for this asset
-        }
+        });
+        await Promise.race([
+          Promise.allSettled(pricePromises),
+          new Promise((resolve) => setTimeout(resolve, PRICE_TIMEOUT_MS)),
+        ]);
       }
 
       const traderStats = new Map<
@@ -1714,15 +1734,22 @@ app.get(
         await import("../../services/polymarket-client.js");
       const polymarket = getPolymarketClient();
 
-      for (const assetId of uniqueAssets) {
-        try {
-          const price = await polymarket.getPrice(assetId);
-          if (price !== null) {
-            priceMap.set(assetId, Number(price));
+      {
+        const PRICE_TIMEOUT_MS = 3000;
+        const pricePromises = uniqueAssets.map(async (assetId) => {
+          try {
+            const price = await polymarket.getPrice(assetId);
+            if (price !== null) {
+              priceMap.set(assetId, Number(price));
+            }
+          } catch {
+            // Ignore price fetch failures for this asset
           }
-        } catch {
-          // Ignore price fetch failures for this asset
-        }
+        });
+        await Promise.race([
+          Promise.allSettled(pricePromises),
+          new Promise((resolve) => setTimeout(resolve, PRICE_TIMEOUT_MS)),
+        ]);
       }
 
       const seriesByTrader = new Map<

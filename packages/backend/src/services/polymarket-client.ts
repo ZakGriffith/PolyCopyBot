@@ -675,6 +675,17 @@ export class PolymarketClient {
   }
 
   /**
+   * Return cached Gamma market data if available and not expired, without making an API call.
+   */
+  getCachedGammaMarket(conditionId: string): GammaMarket | null {
+    const cached = this.gammaMarketCache.get(conditionId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+    return null;
+  }
+
+  /**
    * Fetch market info from Gamma API (more detailed)
    * The conditionId parameter is our marketId which equals the Polymarket condition_id
    */
@@ -1031,8 +1042,10 @@ export class PolymarketClient {
             ? "WORSE (selling lower)"
             : "SAME";
 
-      // Simulate order execution latency
-      const simulatedLatencyMs = await simulateLatency();
+      // Simulate order execution latency (skip when DRY_RUN_SIMULATE_LATENCY is disabled)
+      const simulatedLatencyMs = config.safety.dryRunSimulateLatency
+        ? await simulateLatency()
+        : 0;
       const totalLatencyMs = Date.now() - startTime;
 
       if (executionMode === "MARKET_FOK" || executionMode === "MARKET_FAK") {

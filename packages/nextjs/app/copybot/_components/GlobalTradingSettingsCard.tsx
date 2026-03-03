@@ -61,6 +61,8 @@ export function GlobalTradingSettingsCard() {
   const [allowMarketPolitics, setAllowMarketPolitics] = useState<boolean>(s?.allowMarketPolitics ?? true);
   const [allowMarketOther, setAllowMarketOther] = useState<boolean>(s?.allowMarketOther ?? true);
   const [ignoreExposureCaps, setIgnoreExposureCaps] = useState<boolean>(s?.ignoreExposureCaps ?? false);
+  const [minBalanceNewMarket, setMinBalanceNewMarket] = useState<number>(s?.minBalanceNewMarket ?? 100);
+  const [adjustBelowMinimum, setAdjustBelowMinimum] = useState<boolean>(s?.adjustBelowMinimum ?? false);
 
   const [saveState, setSaveState] = useState<"idle" | "saving" | "success" | "error">("idle");
   const [saveMessage, setSaveMessage] = useState<string>("");
@@ -91,6 +93,8 @@ export function GlobalTradingSettingsCard() {
     setAllowMarketPolitics(s.allowMarketPolitics ?? true);
     setAllowMarketOther(s.allowMarketOther ?? true);
     setIgnoreExposureCaps(s.ignoreExposureCaps ?? false);
+    setMinBalanceNewMarket(s.minBalanceNewMarket ?? 100);
+    setAdjustBelowMinimum(s.adjustBelowMinimum ?? false);
   }, [s]);
 
   const verifySavedSettings = (latest: typeof s, next: Record<string, unknown>) => {
@@ -144,6 +148,8 @@ export function GlobalTradingSettingsCard() {
         allowMarketPolitics,
         allowMarketOther,
         ignoreExposureCaps,
+        minBalanceNewMarket,
+        adjustBelowMinimum,
       };
 
       const result = await updateSettings(payload);
@@ -440,6 +446,25 @@ export function GlobalTradingSettingsCard() {
               </div>
             </div>
 
+            <div className="mt-4 flex items-center justify-between">
+              <div>
+                <div className="text-slate-200 text-sm font-medium">Adjust small BUYs up</div>
+                <div className="text-xs text-slate-500">
+                  When a BUY is below Polymarket&apos;s ~$1 minimum, bump it to $1.15 instead of skipping.
+                </div>
+              </div>
+              <button
+                onClick={() => setAdjustBelowMinimum(v => !v)}
+                className={`w-12 h-6 rounded-full transition-colors shrink-0 ${adjustBelowMinimum ? "bg-emerald-500" : "bg-slate-600"}`}
+              >
+                <div
+                  className={`w-5 h-5 rounded-full bg-white transform transition-transform ${
+                    adjustBelowMinimum ? "translate-x-6" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </div>
+
             <div className="mt-3 grid grid-cols-2 gap-3">
               <div>
                 <label className="text-xs text-slate-400 block mb-1">BUY max age (sec)</label>
@@ -571,6 +596,23 @@ export function GlobalTradingSettingsCard() {
                   funds).
                 </div>
               )}
+            </div>
+
+            <div className="mt-3">
+              <label className="text-xs text-slate-400 block mb-1">Min balance to enter new market ($)</label>
+              <input
+                type="number"
+                value={minBalanceNewMarket}
+                onChange={e => setMinBalanceNewMarket(Number(e.target.value))}
+                min={0}
+                step={10}
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm"
+              />
+              <div className="mt-1 text-[11px] text-slate-500 leading-snug">
+                Skip BUY trades for <span className="text-slate-300">new markets</span> (no existing position) when
+                wallet balance is below this threshold. Set to <span className="text-slate-300">0</span> to disable.
+                Existing positions can still be added to regardless of balance.
+              </div>
             </div>
 
             <div className="mt-4 border-t border-slate-700/50 pt-3">

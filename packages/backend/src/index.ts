@@ -6,6 +6,7 @@ import { getExecutorService } from "./services/executor.js";
 import { getSystemService } from "./services/system.js";
 import { getRedeemerService } from "./services/redeemer.js";
 import { getTradeStreamService } from "./services/trade-stream.js";
+import { getOnchainWatcherService } from "./services/onchain-watcher.js";
 
 async function main() {
   console.log("🚀 Starting Polymarket Copy Trading Bot...");
@@ -32,8 +33,12 @@ async function main() {
   const tradeStream = getTradeStreamService();
   await tradeStream.start();
 
+  // Start the on-chain watcher (low-latency detection via Polygon WebSocket)
+  const onchainWatcher = getOnchainWatcherService();
+  await onchainWatcher.start();
+
   // Start the HTTP server
-  serve(
+  const server = serve(
     {
       fetch: app.fetch,
       port: config.server.port,
@@ -50,13 +55,35 @@ async function main() {
   );
 
   // Graceful shutdown
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return; // Prevent double-shutdown
+    shuttingDown = true;
     console.log(`\n${signal} received. Shutting down gracefully...`);
 
-    await watcher.stop();
-    await executor.stop();
-    await redeemer.stop();
-    await tradeStream.stop();
+    // Hard timeout: force exit if shutdown takes too long (port must be released)
+    const forceExit = setTimeout(() => {
+      console.error("Shutdown timed out after 8s, forcing exit");
+      process.exit(1);
+    }, 8000);
+    forceExit.unref();
+
+    // Close HTTP server FIRST to release the port immediately
+    try {
+      server.close();
+      console.log("HTTP server closed (port released)");
+    } catch {
+      // Ignore close errors
+    }
+
+    // Stop services in parallel (they're independent)
+    await Promise.allSettled([
+      watcher.stop(),
+      executor.stop(),
+      redeemer.stop(),
+      tradeStream.stop(),
+      onchainWatcher.stop(),
+    ]);
 
     console.log("👋 Goodbye!");
     process.exit(0);

@@ -50,17 +50,24 @@ export class TokenBucket {
       return;
     }
 
-    // Calculate wait time
+    // Reserve tokens immediately (go negative) so concurrent callers
+    // see the debt and calculate proper wait times
     const tokensNeeded = count - this.tokens;
+    this.tokens -= count;
+
     const waitTimeMs = Math.ceil(tokensNeeded / this.refillRate);
 
-    console.log(
-      `[RateLimiter:${this.name}] Waiting ${waitTimeMs}ms for ${tokensNeeded.toFixed(2)} tokens`,
-    );
+    // Cap max wait to 30 seconds — if the limiter is too backlogged, just wait 30s
+    const cappedWaitMs = Math.min(waitTimeMs, 30_000);
 
-    await this.delay(waitTimeMs);
+    if (waitTimeMs > 5000) {
+      console.log(
+        `[RateLimiter:${this.name}] Waiting ${cappedWaitMs}ms for ${tokensNeeded.toFixed(2)} tokens`,
+      );
+    }
+
+    await this.delay(cappedWaitMs);
     this.refill();
-    this.tokens -= count;
     this.trackCall();
   }
 

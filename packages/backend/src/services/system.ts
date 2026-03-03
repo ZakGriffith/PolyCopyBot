@@ -131,6 +131,8 @@ export class SystemService {
       sell_sizing_mode: "MIRROR_WHALE_SIZE",
       mirror_whale_usd_percent: 10,
       ignore_exposure_caps: false,
+      min_balance_new_market: 100,
+      adjust_below_minimum: false,
     };
 
     for (const [key, value] of Object.entries(defaults)) {
@@ -357,6 +359,13 @@ export class SystemService {
       tradeExecutionMode: (settings.trade_execution_mode as any) || "LIMIT",
       // Initial wallet balance for TRUE P/L calculation
       initialWalletBalance: Number(settings.initial_wallet_balance) || undefined,
+      // Adjust below-minimum BUY trades up instead of skipping
+      adjustBelowMinimum: settings.adjust_below_minimum === true,
+      // Minimum balance to enter new markets
+      minBalanceNewMarket: (() => {
+        const v = Number(settings.min_balance_new_market);
+        return Number.isFinite(v) ? v : 100;
+      })(),
     };
   }
 
@@ -400,6 +409,8 @@ export class SystemService {
       ignoreExposureCaps: "ignore_exposure_caps",
       tradeExecutionMode: "trade_execution_mode",
       initialWalletBalance: "initial_wallet_balance",
+      minBalanceNewMarket: "min_balance_new_market",
+      adjustBelowMinimum: "adjust_below_minimum",
     };
 
     for (const [key, value] of Object.entries(settings)) {

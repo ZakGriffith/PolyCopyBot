@@ -6,7 +6,6 @@ import {
   skippedTrades,
   positions,
   watchedAddresses,
-  systemState,
   systemErrors,
   observedTrades,
 } from "../db/schema.js";
@@ -190,13 +189,22 @@ export class ExecutorService {
           `(pending/queued: ${pendingIntents.length}, stuck executing: ${stuckExecutingIntents.length}, stale executing BUY: ${staleExecutingBuys.length})`,
       );
 
+      // Build a set of intent IDs that are known-stuck (executing > 2 min)
+      // so we force-remove their BullMQ jobs even if they appear "active"
+      const stuckIds = new Set(stuckExecutingIntents.map((i) => i.id));
+
       for (const intent of intentsToRecover) {
-        // Check if job already exists in queue AND is in a processable state
+        // Check if job already exists in queue
         const existingJob = await this.queue?.getJob(intent.id);
         if (existingJob) {
           const state = await existingJob.getState();
-          // Only skip if job is actually waiting or active
-          if (
+          // If the intent is known-stuck, force-remove the stale BullMQ job
+          if (stuckIds.has(intent.id) && state === "active") {
+            console.log(
+              `[Executor] Force-removing stale active job ${intent.id} (stuck executing)`,
+            );
+            await existingJob.remove().catch(() => {});
+          } else if (
             state === "waiting" ||
             state === "active" ||
             state === "delayed" ||
@@ -206,12 +214,13 @@ export class ExecutorService {
               `[Executor] Job ${intent.id} already in queue (${state}), skipping`,
             );
             continue;
+          } else {
+            // Job exists but in terminal state (completed/failed) - remove it and re-queue
+            console.log(
+              `[Executor] Job ${intent.id} in terminal state (${state}), removing and re-queuing`,
+            );
+            await existingJob.remove();
           }
-          // Job exists but in terminal state (completed/failed) - remove it and re-queue
-          console.log(
-            `[Executor] Job ${intent.id} in terminal state (${state}), removing and re-queuing`,
-          );
-          await existingJob.remove();
         }
 
         // If this is an executing BUY that is already stale, skip it immediately.
@@ -651,6 +660,9 @@ export class ExecutorService {
       !!intent?.idempotencyKey &&
       intent.idempotencyKey.startsWith("liquidate:");
 
+    // Fetch settings once for all validation checks below
+    const settings = await this.system.getSettings();
+
     // 0. RULE: Block any markets with "Biden" in the name (stale/problematic data)
     const observedTrade = data.observedTradeId
       ? await db
@@ -669,8 +681,7 @@ export class ExecutorService {
 
     // 0.5 RULE: Skip BUY trades older than N seconds (SELL/REDEEM always execute)
     // N is a runtime knob (system_state.buy_max_age_seconds) so you can tune on the fly.
-    const settingsForAge = await this.system.getSettings();
-    const MAX_TRADE_AGE_MS = (settingsForAge.buyMaxAgeSeconds || 60) * 1000;
+    const MAX_TRADE_AGE_MS = (settings.buyMaxAgeSeconds || 60) * 1000;
     // NOTE: observed_trades table does not have observedAt; use createdAt (when our watcher saw it).
     if (data.side === "BUY" && observedTrade[0]?.createdAt) {
       const tradeAge =
@@ -693,10 +704,9 @@ export class ExecutorService {
 
     // 1. Check global kill switch
     // NOTE: manual/emergency jobs (e.g. Liquidate All) may bypass the kill switch.
-    const killSwitch = await this.getSystemState("kill_switch_active");
     // Kill switch blocks BUYs only. SELL/REDEEM should still execute so we can exit/redeem safely.
     if (
-      killSwitch === true &&
+      settings.killSwitchActive === true &&
       data.side === "BUY" &&
       !data.bypassKillSwitch &&
       !isLiquidation
@@ -756,7 +766,6 @@ export class ExecutorService {
         const openPositionsCount = await this.getOpenPositionsCount();
         // Use DB-backed runtime setting so dashboard updates apply immediately.
         // Fall back to env-config only if the setting is missing.
-        const settings = await this.system.getSettings();
         const maxOpenPositions = Number(
           settings.maxOpenPositions || config.safety.maxOpenPositions,
         );
@@ -787,15 +796,23 @@ export class ExecutorService {
       // Enforce BOTH:
       // - Absolute max exposure per market (safety backstop)
       // - Percent-of-balance cap (maxMarketPercent) based on the current trading base
-      const settings = await this.system.getSettings();
-      
+
       // Only check exposure caps if ignoreExposureCaps is NOT enabled
       // Note: balance check and price deviation check still apply even when ignoring exposure caps
+      // Dry run: use simulated_wallet_balance (single source of truth for cash).
+      // Live: use on-chain USDC.e balance.
+      let dryRunCash: Decimal | null = null;
+      if (settings.dryRunMode === true) {
+        const simBal = await this.system.getSimulatedWalletBalance();
+        dryRunCash = toDecimal(simBal);
+      }
+
       if (settings.ignoreExposureCaps !== true) {
         const absoluteCap = toDecimal(
           settings.maxExposurePerMarket || config.safety.maxExposurePerMarket,
         );
-        const percentCap = toDecimal(settings.accountBalance || 0)
+        const balanceForCap = dryRunCash ?? toDecimal(settings.accountBalance || 0);
+        const percentCap = balanceForCap
           .times(toDecimal(settings.maxMarketPercent || 0))
           .div(100);
         const effectiveCap = Decimal.min(absoluteCap, percentCap);
@@ -811,7 +828,7 @@ export class ExecutorService {
               max: effectiveCap.toFixed(8),
               absoluteCap: absoluteCap.toFixed(8),
               percentCap: percentCap.toFixed(8),
-              accountBalance: settings.accountBalance,
+              balanceForCap: balanceForCap.toFixed(2),
               maxMarketPercent: settings.maxMarketPercent,
             },
           };
@@ -819,8 +836,6 @@ export class ExecutorService {
       }
 
       // 5.5 Check available wallet balance (BUY only)
-      // In dry run, use the simulated wallet balance that tracks actual cash flow.
-      // In live mode, use the on-chain USDC.e balance.
       const estimatedCost = tradeCost; // we place a LIMIT order at sourcePrice
       // Small buffer for fees/slippage; keep it small so $100 tests still place trades.
       const buffer = Decimal.max(
@@ -828,16 +843,9 @@ export class ExecutorService {
         estimatedCost.times(toDecimal("0.01")),
       ); // max($0.10, 1%)
       const required = estimatedCost.plus(buffer);
-      
-      let available: Decimal;
-      if (settings.dryRunMode === true) {
-        // Dry run: use simulated wallet balance (tracks real cash flow through trades)
-        const simulatedBalance = await this.system.getSimulatedWalletBalance();
-        available = toDecimal(simulatedBalance);
-      } else {
-        // Live mode: use on-chain USDC.e balance
-        available = toDecimal(settings.accountBalance || 0);
-      }
+
+      // Dry run: use simulated wallet balance. Live: use on-chain USDC.e balance.
+      const available = dryRunCash ?? toDecimal(settings.accountBalance || 0);
 
       if (available.lessThan(required)) {
         return {
@@ -1008,16 +1016,14 @@ export class ExecutorService {
     // BUY → get the ask (sell-side price), SELL → get the bid (buy-side price)
     // This makes us a taker at the current best price with explicit price protection
     const isBuy = data.side === "BUY";
-    const limitPrice = await this.client.getPrice(
-      data.outcomeId,
-      isBuy ? "sell" : "buy",
-    );
 
-    // Also fetch same-side price for logging/comparison
-    const preExecutionPrice = await this.client.getPrice(
-      data.outcomeId,
-      data.side.toLowerCase() as "buy" | "sell",
-    );
+    // Fetch both prices in parallel to save ~50-150ms
+    const [limitResult, preExecResult] = await Promise.allSettled([
+      this.client.getPrice(data.outcomeId, isBuy ? "sell" : "buy"),
+      this.client.getPrice(data.outcomeId, data.side.toLowerCase() as "buy" | "sell"),
+    ]);
+    const limitPrice = limitResult.status === "fulfilled" ? limitResult.value : null;
+    const preExecutionPrice = preExecResult.status === "fulfilled" ? preExecResult.value : null;
 
     console.log(
       `[Executor] Executing trade: ${data.side} ${data.scaledSize} @ market ${data.marketId}`,
@@ -1480,12 +1486,20 @@ export class ExecutorService {
             marketSlug = market.slug;
             marketQuestion = market.question;
 
-            const marketAny = market as any;
-            if (marketAny.tokens && Array.isArray(marketAny.tokens)) {
-              const token = marketAny.tokens.find(
-                (t: any) => t.token_id === data.outcomeId,
-              );
-              outcomeName = token?.outcome || outcomeName;
+            // Resolve outcome name from clobTokenIds/outcomes mapping
+            if (market.clobTokenIds && market.outcomes) {
+              const tokenIds: string[] =
+                typeof market.clobTokenIds === "string"
+                  ? JSON.parse(market.clobTokenIds)
+                  : market.clobTokenIds;
+              const outcomes: string[] =
+                typeof market.outcomes === "string"
+                  ? JSON.parse(market.outcomes)
+                  : market.outcomes;
+              const idx = tokenIds.indexOf(data.outcomeId);
+              if (idx >= 0 && idx < outcomes.length) {
+                outcomeName = outcomes[idx];
+              }
             }
           }
         } catch (error) {
@@ -1655,19 +1669,6 @@ export class ExecutorService {
       .where(and(eq(positions.marketId, marketId), eq(positions.isOpen, true)));
 
     return result[0]?.total || "0";
-  }
-
-  /**
-   * Get system state value
-   */
-  private async getSystemState(key: string): Promise<unknown> {
-    const result = await db
-      .select()
-      .from(systemState)
-      .where(eq(systemState.key, key))
-      .limit(1);
-
-    return result[0]?.value;
   }
 
   /**

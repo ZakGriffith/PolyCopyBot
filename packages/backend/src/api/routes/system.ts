@@ -3,6 +3,7 @@ import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { getSystemService } from "../../services/system.js";
 import { getTradeStreamService } from "../../services/trade-stream.js";
+import { getOnchainWatcherService } from "../../services/onchain-watcher.js";
 import { getPolymarketClient } from "../../services/polymarket-client.js";
 import { getWatcherService } from "../../services/watcher.js";
 import { getExecutorService } from "../../services/executor.js";
@@ -113,6 +114,7 @@ app.get("/status", async (c) => {
           latency: streamLatencyStats,
         },
         watcher: watcherStatus,
+        onchainWatcher: getOnchainWatcherService().getStatus(),
         recentErrorsCount: Number(recentErrors[0]?.count || 0),
         // Position sizing uses actual wallet balance (not reduced by P/L)
         positionSizing: {

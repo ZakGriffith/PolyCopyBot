@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { getPolymarketClient } from "./polymarket-client.js";
 import { getOnChainRedeemerService } from "./onchain-redeemer.js";
 import { getReconciliationService } from "./reconciliation.js";
+import { getSystemService } from "./system.js";
 import { config } from "../config/index.js";
 import { toDecimal } from "../types/index.js";
 
@@ -495,8 +496,14 @@ export class RedeemerService {
 
       const dryRunMode = await this.getSystemState("dry_run_mode");
       if (dryRunMode) {
+        // Credit the simulated wallet: winner gets $1/share back
+        const payoutAmount = size.toNumber();
+        await getSystemService().adjustSimulatedWalletBalance(
+          payoutAmount,
+          `redeem-winner:${position.id}`,
+        );
         console.log(
-          `[Redeemer] DRY RUN - Would redeem: ${position.size} shares, P/L: $${realizedPnl.toFixed(2)}`,
+          `[Redeemer] DRY RUN - Redeemed: ${position.size} shares, payout: $${payoutAmount.toFixed(2)}, P/L: $${realizedPnl.toFixed(2)}`,
         );
       } else {
         // Use on-chain redemption via CTF contract
@@ -562,6 +569,16 @@ export class RedeemerService {
         updatedAt: new Date(),
       })
       .where(eq(positions.id, position.id));
+
+    // In dry run mode, credit the simulated wallet with the winner payout ($1/share)
+    const dryRunMode = await this.getSystemState("dry_run_mode");
+    if (dryRunMode) {
+      const payoutAmount = size.toNumber();
+      await getSystemService().adjustSimulatedWalletBalance(
+        payoutAmount,
+        `close-winner:${position.id}`,
+      );
+    }
 
     console.log(
       `[Redeemer] Closed winning position ${position.id}, profit: $${profit.toFixed(2)}`,

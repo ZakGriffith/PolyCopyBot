@@ -45,6 +45,10 @@ export class WatcherService {
   private initialPositionsByAddress: Map<string, Set<string>> = new Map();
   private initialPositionsLoaded = false;
   private activeAddressCount = 0;
+  private pollInProgress = false;
+  private settingsCache: Map<string, unknown> = new Map();
+  private settingsCacheExpiry = 0;
+  private static readonly SETTINGS_CACHE_TTL_MS = 5000;
 
   constructor() {
     this.executionQueue = new Queue("execution", {
@@ -207,6 +211,9 @@ export class WatcherService {
    * Poll all active watched addresses
    */
   private async pollAllAddresses(): Promise<void> {
+    // Skip if previous poll is still in progress (prevents rate limiter debt spiral)
+    if (this.pollInProgress) return;
+    this.pollInProgress = true;
     try {
       // Fetch all active addresses
       const addresses = await db
@@ -251,6 +258,8 @@ export class WatcherService {
       });
     } catch (error) {
       console.error("[Watcher] Error in poll cycle:", error);
+    } finally {
+      this.pollInProgress = false;
     }
   }
 
@@ -397,20 +406,34 @@ export class WatcherService {
       return;
     }
 
+    // Early exit for observe-only wallets — no API calls, no DB writes
+    if (!address.executionEnabled) {
+      return;
+    }
+
     // Use embedded trade data first (from API response), fall back to market API
     let marketSlug = (trade as any)._slug || null;
     let marketQuestion = (trade as any)._title || null;
-    let outcomeName = (trade as any)._outcome || null;
+    let outcomeName: string | null = null;
 
-    // If not embedded, try to fetch from market API
-    if (!marketSlug || !marketQuestion) {
-      const market = await this.client.getGammaMarket(normalized.marketId);
-      if (market) {
-        marketSlug = marketSlug || market.slug;
-        marketQuestion = marketQuestion || market.question;
-        outcomeName =
-          outcomeName || this.getOutcomeName(market, normalized.outcomeId);
-      }
+    // Try cached Gamma data first (free, no API call). Only fetch from API on cache miss
+    // when we're missing slug/question. The outcome name from Gamma is authoritative
+    // (the activity API's _outcome field is unreliable — same token_id gets labeled
+    // both "Up" and "Down" at different times).
+    let market = this.client.getCachedGammaMarket(normalized.marketId);
+    if (!market && (!marketSlug || !marketQuestion)) {
+      market = await this.client.getGammaMarket(normalized.marketId);
+    }
+    if (market) {
+      marketSlug = marketSlug || market.slug;
+      marketQuestion = marketQuestion || market.question;
+      outcomeName =
+        this.getOutcomeName(market, normalized.outcomeId) || null;
+    }
+
+    // Fall back to activity API _outcome only if Gamma didn't resolve it
+    if (!outcomeName) {
+      outcomeName = (trade as any)._outcome || null;
     }
 
     // RULE: Skip any markets with "Biden" in the name (stale/problematic data)
@@ -429,8 +452,8 @@ export class WatcherService {
       return;
     }
 
-    // Persist observed trade
-    const [observedTrade] = await db
+    // Persist observed trade (onConflictDoNothing handles race between on-chain and polling detection)
+    const inserted = await db
       .insert(observedTrades)
       .values({
         watchedAddressId: address.id,
@@ -449,7 +472,14 @@ export class WatcherService {
         streamReceivedAt,
         idempotencyKey,
       })
+      .onConflictDoNothing()
       .returning();
+
+    const observedTrade = inserted[0];
+    if (!observedTrade) {
+      // Lost the race — another detection path already inserted this trade
+      return;
+    }
 
     console.log(
       `[Watcher] Observed trade: ${normalized.side} ${normalized.size} @ ${normalized.price}`,
@@ -459,7 +489,7 @@ export class WatcherService {
     getTradeActivityTracker().trackObserved();
 
     // Always run intent creation logic so watcher-side filters are recorded as skipped trades
-    await this.createExecutionIntent(observedTrade!, address);
+    await this.createExecutionIntent(observedTrade, address);
   }
 
   /**
@@ -547,7 +577,9 @@ export class WatcherService {
       }
 
       return {
-        sourceTradeId: trade.id,
+        // Use transaction_hash for dedup when available — it's the same
+        // regardless of whether the trade was detected on-chain or via polling.
+        sourceTradeId: trade.transaction_hash || trade.id,
         sourceAddress: sourceAddress.toLowerCase(),
         marketId: trade.market,
         outcomeId: trade.asset_id,
@@ -565,20 +597,32 @@ export class WatcherService {
   }
 
   /**
-   * Get outcome name from market metadata
+   * Get outcome name from market metadata by matching outcomeId to clobTokenIds
    */
   private getOutcomeName(
-    market: { outcomes?: string | string[] } | null,
-    _outcomeId: string,
+    market: { outcomes?: string | string[]; clobTokenIds?: string | string[] } | null,
+    outcomeId: string,
   ): string | undefined {
     if (!market?.outcomes) return undefined;
-    // Handle both string and array outcomes
-    const outcomes =
+    const outcomes: string[] =
       typeof market.outcomes === "string"
         ? JSON.parse(market.outcomes)
         : market.outcomes;
-    // This is a simplification - actual mapping would depend on token structure
-    return outcomes[0];
+
+    // Match outcomeId against the market's clobTokenIds to find the correct index
+    if (market.clobTokenIds) {
+      const tokenIds: string[] =
+        typeof market.clobTokenIds === "string"
+          ? JSON.parse(market.clobTokenIds)
+          : market.clobTokenIds;
+      const idx = tokenIds.indexOf(outcomeId);
+      if (idx >= 0 && idx < outcomes.length) {
+        return outcomes[idx];
+      }
+    }
+
+    // Fallback: if we can't match, return undefined rather than guessing
+    return undefined;
   }
 
   /**
@@ -794,6 +838,54 @@ export class WatcherService {
             });
             return;
           }
+        }
+      }
+
+      // Minimum balance check for new markets
+      const minBalanceNewMarket =
+        Number(await this.getSystemState("min_balance_new_market")) || 100;
+      if (minBalanceNewMarket > 0) {
+        // Get current wallet balance (dry run vs live)
+        const isDryRun = (await this.getSystemState("dry_run_mode")) === true;
+        const { getSystemService } = await import("./system.js");
+        const systemService = getSystemService();
+        const currentBalance = isDryRun
+          ? await systemService.getSimulatedWalletBalance()
+          : await systemService.getOnChainUsdcBalance();
+
+        if (currentBalance < minBalanceNewMarket) {
+          // Check if this is a "new market" — no existing open position
+          const existingPosition = await db
+            .select({ id: positions.id })
+            .from(positions)
+            .where(
+              and(
+                eq(positions.watchedAddressId, address.id),
+                eq(positions.marketId, observed.marketId),
+                eq(positions.isOpen, true),
+              ),
+            )
+            .limit(1);
+
+          if (existingPosition.length === 0) {
+            console.log(
+              `[Watcher] Balance $${currentBalance.toFixed(2)} < min $${minBalanceNewMarket} for new market, skipping BUY`,
+            );
+            await this.recordWatcherSkip({
+              observed,
+              address,
+              reason: "BELOW_MIN_BALANCE_NEW_MARKET",
+              details: {
+                source: "watcher",
+                currentBalance: Number(currentBalance.toFixed(2)),
+                minBalanceNewMarket,
+                marketId: observed.marketId,
+                isDryRun,
+              },
+            });
+            return;
+          }
+          // Has existing position — allow adding to it even with low balance
         }
       }
 
@@ -1077,26 +1169,40 @@ export class WatcherService {
         estimatedTradeValue.lessThan(MIN_TRADE_VALUE_USD) &&
         tradePrice.greaterThan(0)
       ) {
-        console.log(
-          `[Watcher] Skipping BUY: trade value $${estimatedTradeValue.toFixed(2)} below minimum $${MIN_TRADE_VALUE_USD}`,
-        );
-        
-        // Record as skipped trade
-        await db.insert(skippedTrades).values({
-          observedTradeId: observed.id,
-          watchedAddressId: address.id,
-          reason: "BELOW_MIN_TRADE_VALUE",
-          details: {
-            estimatedValue: estimatedTradeValue.toFixed(2),
-            minimumValue: MIN_TRADE_VALUE_USD,
-            scaledSize,
-            price: observed.price,
-          },
-          sourcePrice: observed.price,
-        });
-        
-        getTradeActivityTracker().trackSkipped();
-        return;
+        const adjustBelowMinimum =
+          (await this.getSystemState("adjust_below_minimum")) === true;
+
+        if (adjustBelowMinimum) {
+          // Adjust size up so the trade value is $1.15 (safely above Polymarket's ~$1 minimum)
+          const ADJUSTED_TARGET = toDecimal("1.15");
+          const adjustedSize = ADJUSTED_TARGET.div(tradePrice);
+          const originalSize = scaledSize;
+          scaledSize = adjustedSize.toFixed(8);
+          console.log(
+            `[Watcher] BUY below minimum ($${estimatedTradeValue.toFixed(2)}), adjusted size up: ${originalSize} -> ${scaledSize} (~$${ADJUSTED_TARGET.toFixed(2)})`,
+          );
+        } else {
+          console.log(
+            `[Watcher] Skipping BUY: trade value $${estimatedTradeValue.toFixed(2)} below minimum $${MIN_TRADE_VALUE_USD}`,
+          );
+
+          // Record as skipped trade
+          await db.insert(skippedTrades).values({
+            observedTradeId: observed.id,
+            watchedAddressId: address.id,
+            reason: "BELOW_MIN_TRADE_VALUE",
+            details: {
+              estimatedValue: estimatedTradeValue.toFixed(2),
+              minimumValue: MIN_TRADE_VALUE_USD,
+              scaledSize,
+              price: observed.price,
+            },
+            sourcePrice: observed.price,
+          });
+
+          getTradeActivityTracker().trackSkipped();
+          return;
+        }
       }
     }
 
@@ -1180,16 +1286,25 @@ export class WatcherService {
   }
 
   /**
-   * Get system state value
+   * Refresh the in-memory settings cache with a single bulk query.
+   */
+  private async refreshSettingsCache(): Promise<void> {
+    const rows = await db.select().from(systemState);
+    this.settingsCache.clear();
+    for (const row of rows) {
+      this.settingsCache.set(row.key, row.value);
+    }
+    this.settingsCacheExpiry = Date.now() + WatcherService.SETTINGS_CACHE_TTL_MS;
+  }
+
+  /**
+   * Get system state value (cached, 5s TTL — turns 22 DB queries into 0-1 per cycle)
    */
   private async getSystemState(key: string): Promise<unknown> {
-    const result = await db
-      .select()
-      .from(systemState)
-      .where(eq(systemState.key, key))
-      .limit(1);
-
-    return result[0]?.value;
+    if (Date.now() >= this.settingsCacheExpiry) {
+      await this.refreshSettingsCache();
+    }
+    return this.settingsCache.get(key);
   }
 }
 

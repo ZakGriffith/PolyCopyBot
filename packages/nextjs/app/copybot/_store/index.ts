@@ -56,6 +56,10 @@ export interface SystemSettings {
   sellSizingMode?: "PROPORTIONAL" | "MIRROR_WHALE_SIZE" | "MIRROR_WHALE_USD_PERCENT";
   mirrorWhaleUsdPercent?: number;
   ignoreExposureCaps?: boolean;
+  // Minimum balance to enter a new market (skip BUY if below this and no existing position)
+  minBalanceNewMarket?: number;
+  // When true, adjust BUY trades below Polymarket minimum up to $1.15 instead of skipping
+  adjustBelowMinimum?: boolean;
   // Trade execution mode:
   // - LIMIT: FAK order at current bid/ask (spread-aware pricing, no retry)
   // - MARKET_FOK: Market order, must fill 100% or cancel entirely
@@ -348,6 +352,10 @@ interface CopyBotState {
   // Errors
   error: string | null;
 
+  // Backend connectivity
+  backendConnected: boolean;
+  lastBackendResponse: number | null; // timestamp of last successful fetch
+
   // Selected address for filtering
   selectedAddressId: string | null;
 
@@ -403,6 +411,8 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
   hasMoreExecuted: true,
   hasMoreSkipped: true,
   error: null,
+  backendConnected: true,
+  lastBackendResponse: null,
   selectedAddressId: null,
 
   // Fetch realtime stats (API usage and trade activity)
@@ -424,10 +434,12 @@ export const useCopyBotStore = create<CopyBotState>((set, get) => ({
       const res = await fetch(`${API_URL}/api/system/status`);
       const data = await res.json();
       if (data.success) {
-        set({ status: data.data });
+        set({ status: data.data, backendConnected: true, lastBackendResponse: Date.now() });
+      } else {
+        set({ backendConnected: false });
       }
-    } catch (error) {
-      console.error("Failed to fetch status:", error);
+    } catch {
+      set({ backendConnected: false });
     }
   },
 

@@ -50,6 +50,8 @@ export const SkipReason = z.enum([
   "OBSERVED_TOO_LATE",
   // Scaled trade value below minimum ($1 default)
   "BELOW_MIN_TRADE_VALUE",
+  // Balance too low to enter a new market (no existing position)
+  "BELOW_MIN_BALANCE_NEW_MARKET",
 ]);
 export type SkipReason = z.infer<typeof SkipReason>;
 
@@ -239,6 +241,10 @@ export const SystemSettingsSchema = z.object({
   tradeExecutionMode: TradeExecutionMode,
   // Initial wallet balance for calculating TRUE P/L (portfolio change from start)
   initialWalletBalance: z.number().min(0).optional(),
+  // Minimum balance to enter a new market (skip BUY if below this and no existing position)
+  minBalanceNewMarket: z.number().min(0),
+  // When true, adjust BUY trades below Polymarket minimum up to $1.15 instead of skipping
+  adjustBelowMinimum: z.boolean(),
 });
 export type SystemSettings = z.infer<typeof SystemSettingsSchema>;
 

@@ -90,9 +90,13 @@ const envSchema = z.object({
     .string()
     .transform((v) => v === "true")
     .default("true"),
+  DRY_RUN_SIMULATE_LATENCY: z
+    .string()
+    .transform((v) => v === "true")
+    .default("false"),
 
   // Polling (lower = faster copy trading, but more API calls)
-  POLL_INTERVAL_MS: z.coerce.number().default(500),
+  POLL_INTERVAL_MS: z.coerce.number().default(250),
   POLL_TRADE_LIMIT: z.coerce.number().min(1).max(50).default(5), // trades to fetch per poll (lower = faster for single wallet)
   POLL_ADDRESS_CONCURRENCY: z.coerce.number().min(1).max(20).default(4),
   PRICE_CACHE_TTL_MS: z.coerce.number().default(2000),
@@ -110,6 +114,14 @@ const envSchema = z.object({
     .default(120),
   TRADE_STREAM_MAX_ASSETS: z.coerce.number().min(1).max(1000).default(200),
   TRADE_STREAM_REFRESH_MINUTES: z.coerce.number().min(1).max(1440).default(10),
+
+  // On-chain watcher (Polygon WebSocket for low-latency trade detection)
+  POLYGON_WSS_URL: z.string().optional(),
+  ONCHAIN_WATCHER_ENABLED: z
+    .string()
+    .transform((v) => v === "true")
+    .default("true"),
+  ONCHAIN_WATCHER_RECONNECT_MAX_MS: z.coerce.number().default(60000),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -173,6 +185,7 @@ export const config = {
     buyMaxSlippagePct: env.BUY_MAX_SLIPPAGE_PCT,
     dryRunLivePrices: env.DRY_RUN_LIVE_PRICES,
     dryRunEnforceBalance: env.DRY_RUN_ENFORCE_BALANCE,
+    dryRunSimulateLatency: env.DRY_RUN_SIMULATE_LATENCY,
     // Side-based strategy (SELL signals perform better historically)
     sellDeviationMultiplier: env.SELL_DEVIATION_MULTIPLIER,
     buySizeMultiplier: env.BUY_SIZE_MULTIPLIER,
@@ -211,6 +224,12 @@ export const config = {
     assetLookbackMinutes: env.TRADE_STREAM_LOOKBACK_MINUTES,
     maxAssets: env.TRADE_STREAM_MAX_ASSETS,
     refreshMinutes: env.TRADE_STREAM_REFRESH_MINUTES,
+  },
+
+  onchainWatcher: {
+    enabled: env.ONCHAIN_WATCHER_ENABLED,
+    wssUrl: env.POLYGON_WSS_URL || "",
+    reconnectMaxMs: env.ONCHAIN_WATCHER_RECONNECT_MAX_MS,
   },
 } as const;
 
